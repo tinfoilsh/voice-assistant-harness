@@ -160,6 +160,7 @@ func (t *transcriber) connect(ctx context.Context, ready func()) string {
 	cancel()
 	if err != nil {
 		if response != nil {
+			t.caller.answered(response)
 			return fmt.Sprintf("the recognizer refused the connection: HTTP %d", response.StatusCode)
 		}
 		return "the recognizer could not be reached"

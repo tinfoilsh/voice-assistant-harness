@@ -29,7 +29,6 @@ const (
 
 // Session is one caller's conversation.
 type Session struct {
-	id   string
 	up   Upstream
 	emit func(ServerEvent)
 	ctx  context.Context
@@ -70,9 +69,9 @@ type segment struct {
 
 // NewSession starts a conversation. emit receives every event for the client
 // and must not block.
-func NewSession(ctx context.Context, id string, up Upstream, emit func(ServerEvent)) *Session {
+func NewSession(ctx context.Context, up Upstream, emit func(ServerEvent)) *Session {
 	ctx, stop := context.WithCancel(ctx)
-	s := &Session{id: id, up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), config: DefaultConfig()}
+	s := &Session{up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), config: DefaultConfig()}
 	return s
 }
 
@@ -91,7 +90,7 @@ func (s *Session) Start(initial *ConfigUpdate) error {
 	}
 	s.config = config
 	s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
-	s.emit(ServerEvent{Type: ServerSessionReady, Session: s.id, Config: &config})
+	s.emit(ServerEvent{Type: ServerSessionReady, Config: &config})
 	return nil
 }
 

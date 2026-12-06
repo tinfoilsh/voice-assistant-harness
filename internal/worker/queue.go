@@ -1,8 +1,8 @@
-package api
+package worker
 
 import "sync"
 
-// queue holds the events a session has for its client until the connection
+// queue holds the events a session has for its caller until the channel
 // takes them. A session never waits for a slow client: past limit bytes the
 // queue reports that it overflowed and takes no more.
 type queue struct {

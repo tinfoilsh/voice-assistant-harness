@@ -135,7 +135,6 @@ type ClientEvent struct {
 // ServerEvent is one message to a client. Each type sets the fields it needs.
 type ServerEvent struct {
 	Type     string  `json:"type"`
-	Session  string  `json:"session,omitempty"`
 	Config   *Config `json:"config,omitempty"`
 	Turn     int     `json:"turn,omitempty"`
 	Response string  `json:"response,omitempty"`

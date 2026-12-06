@@ -117,7 +117,7 @@ type client struct {
 
 func newClient(t *testing.T, up *stubUpstream, initial *ConfigUpdate) *client {
 	c := &client{t: t, arrived: make(chan struct{}, 1)}
-	c.session = NewSession(t.Context(), "s1", up, func(event ServerEvent) {
+	c.session = NewSession(t.Context(), up, func(event ServerEvent) {
 		c.mu.Lock()
 		c.events = append(c.events, event)
 		c.mu.Unlock()

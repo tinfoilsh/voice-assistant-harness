@@ -33,7 +33,7 @@ func standIn(t *testing.T, handler http.HandlerFunc) voice.Upstream {
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	return Unverified(server.URL, server.Client()).For(func() string { return testCredential })
+	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {})
 }
 
 func TestChatCollectsTextThinkingAndToolCalls(t *testing.T) {
@@ -324,5 +324,30 @@ func TestTranscriberBoundsQueuedAudio(t *testing.T) {
 	}
 	if len(queue.queue) != 4 || queue.queued != maxQueuedAudio {
 		t.Fatalf("the queue holds %d chunks and %d bytes", len(queue.queue), queue.queued)
+	}
+}
+
+func TestRefusedCredentialIsReported(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unknown key", http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	refusals := make(chan struct{}, 8)
+	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() { refusals <- struct{}{} })
+
+	if _, err := services.Chat(t.Context(), voice.ChatRequest{Model: "gpt-oss-120b"}, func(voice.ChatDelta) {}); err == nil {
+		t.Fatal("a refused chat returned no error")
+	}
+	if err := services.Speak(t.Context(), voice.SpeechRequest{Text: "Hello."}, func([]byte) {}); err == nil {
+		t.Fatal("a refused sentence returned no error")
+	}
+	recognizer := services.Transcribe(t.Context(), "recognizer", func(string) {}, func(string, string) {})
+	defer recognizer.Close()
+	for range 3 {
+		select {
+		case <-refusals:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a refusal was not reported")
+		}
 	}
 }
