@@ -17,7 +17,7 @@ const (
 	DefaultGateModel       = "decision-medium"
 	DefaultGateThreshold   = 0.5
 	DefaultGateContext     = 8
-	DefaultName            = "Juniper"
+	DefaultName            = "Kevin"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
 		"to three short sentences unless the user asks for more. The user's words come from speech " +
