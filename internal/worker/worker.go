@@ -65,8 +65,9 @@ type clientEvent struct {
 }
 
 // Run confines the process, verifies the inference router and serves the
-// caller the front sends over the inherited link.
-func Run(ctx context.Context, router string, public []byte) error {
+// caller the front sends over the inherited link. diarizer, when not empty,
+// is the URL of a diarization service.
+func Run(ctx context.Context, router string, public []byte, diarizer string) error {
 	if err := confine.Worker(); err != nil {
 		return fmt.Errorf("confine the worker: %w", err)
 	}
@@ -79,6 +80,9 @@ func Run(ctx context.Context, router string, public []byte) error {
 	cancel()
 	if err != nil {
 		return fmt.Errorf("verify the inference router: %w", err)
+	}
+	if diarizer != "" {
+		service.WithDiarizer(diarizer)
 	}
 	if err := front.Send(link.Ready, nil); err != nil {
 		return err

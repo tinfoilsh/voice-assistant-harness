@@ -28,6 +28,8 @@ const (
 type Service struct {
 	base   string
 	client *http.Client
+	// diarizer, when set, is the base URL of the diarization service.
+	diarizer string
 }
 
 // Attest verifies the router enclave at host and returns a service whose
@@ -44,6 +46,13 @@ func Attest(ctx context.Context, host string) (*Service, error) {
 // local development.
 func Unverified(base string, client *http.Client) *Service {
 	return &Service{base: strings.TrimRight(base, "/"), client: client}
+}
+
+// WithDiarizer adds the diarization service at base. It is reached without
+// attestation, and receives a session's audio and nothing of its caller.
+func (s *Service) WithDiarizer(base string) *Service {
+	s.diarizer = strings.TrimRight(base, "/")
+	return s
 }
 
 // For returns the model services as one caller uses them. credential gives

@@ -34,15 +34,17 @@ const (
 	defaultSpare    = 2
 	headerLimit     = 10 * time.Second
 	// workerCommand is the first argument of a worker process, followed by
-	// the router's host and the enclave's public key.
-	workerCommand = "worker"
+	// the router's host, the enclave's public key and the diarization
+	// service's URL, which may be empty.
+	workerCommand   = "worker"
+	workerArguments = 5
 )
 
 func main() {
-	if len(os.Args) == 4 && os.Args[1] == workerCommand {
+	if len(os.Args) == workerArguments && os.Args[1] == workerCommand {
 		public, err := hex.DecodeString(os.Args[3])
 		if err == nil {
-			err = worker.Run(context.Background(), os.Args[2], public)
+			err = worker.Run(context.Background(), os.Args[2], public, os.Args[4])
 		}
 		if err != nil {
 			slog.Error("worker", "error", err)
@@ -55,6 +57,7 @@ func main() {
 	spares, _ := strconv.Atoi(os.Getenv("VOICE_SPARE_WORKERS"))
 	addr := flag.String("addr", cmp.Or(os.Getenv("VOICE_ADDR"), defaultAddr), "listen address; the enclave's shim terminates TLS in front of it")
 	router := flag.String("router", cmp.Or(os.Getenv("TINFOIL_ROUTER_ENCLAVE"), defaultRouter), "host of the inference router enclave")
+	diarizer := flag.String("diarizer", os.Getenv("VOICE_DIARIZER_URL"), "URL of a diarization service; it is not attested and receives the audio of the sessions that ask for speakers")
 	keyFile := flag.String("key", cmp.Or(os.Getenv("VOICE_KEY_FILE"), defaultKey), "X25519 private key of the callers' channels, endorsed by the enclave's attestation")
 	limit := flag.Int("max-sessions", cmp.Or(sessions, defaultSessions), "sessions served at once, each in a process of its own")
 	spare := flag.Int("spare-workers", cmp.Or(spares, defaultSpare), "workers kept ready for the next callers")
@@ -75,7 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 	signalled, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	callers := front.New(key, front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes())), *limit, *spare)
+	callers := front.New(key, front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes()), *diarizer), *limit, *spare)
 	go callers.Run(signalled)
 
 	// Sessions end with the base context, so shutdown does not wait for them.
@@ -87,7 +90,7 @@ func main() {
 	}
 	context.AfterFunc(signalled, func() { server.Shutdown(context.Background()) })
 
-	slog.Info("listening", "addr", *addr, "router", *router, "max_sessions", *limit, "spare_workers", *spare)
+	slog.Info("listening", "addr", *addr, "router", *router, "diarizer", *diarizer, "max_sessions", *limit, "spare_workers", *spare)
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		slog.Error("serve", "error", err)
 		os.Exit(1)

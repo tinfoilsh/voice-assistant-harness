@@ -16,6 +16,7 @@ const (
 	scopeProtocol   = "protocol"
 	scopeConfig     = "config"
 	scopeRecognizer = "recognizer"
+	scopeDiarizer   = "diarizer"
 	scopeResponse   = "response"
 
 	sourceSpoken = "spoken"
@@ -42,8 +43,10 @@ type Session struct {
 	config     Config
 	history    []Message
 	recognizer Transcriber
-	turn       *turn
-	turns      int
+	// diarizer is set while the configuration asks for speakers.
+	diarizer Diarizer
+	turn     *turn
+	turns    int
 	// owners holds the turn of each segment whose transcript is pending,
 	// oldest first: the recognizer answers in order.
 	owners  []*turn
@@ -68,6 +71,8 @@ type segment struct {
 	done chan struct{}
 	text string
 	err  error
+	// voices receives who spoke in the stretch; nil without a diarizer.
+	voices <-chan Voices
 }
 
 // NewSession starts a conversation. emit receives every event for the client
@@ -91,8 +96,15 @@ func (s *Session) Start(initial *ConfigUpdate) error {
 		}
 		s.history = slices.Clone(*initial.Messages)
 	}
+	if config.Diarize {
+		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+		config.Diarize = s.diarizer != nil
+	}
 	s.config = config
 	s.emit(ServerEvent{Type: ServerSessionReady, Config: &config})
+	if initial != nil && initial.Diarize != nil && *initial.Diarize && !config.Diarize {
+		s.fail(scopeDiarizer, noDiarizer)
+	}
 	s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
 	return nil
 }
@@ -101,10 +113,13 @@ func (s *Session) Start(initial *ConfigUpdate) error {
 func (s *Session) Close() {
 	s.stop()
 	s.mu.Lock()
-	recognizer := s.recognizer
+	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
 	if recognizer != nil {
 		recognizer.Close()
+	}
+	if diarizer != nil {
+		diarizer.Close()
 	}
 	s.tasks.Wait()
 	s.mu.Lock()
@@ -153,10 +168,21 @@ func (s *Session) update(update *ConfigUpdate) {
 			err = errReplyRunning
 		}
 	}
+	var diarizer, closing Diarizer
+	if err == nil && config.Diarize != s.config.Diarize {
+		if closing = s.diarizer; config.Diarize {
+			if diarizer = s.up.Diarize(s.ctx, s.diarizerState); diarizer == nil {
+				err = errNoDiarizer
+			}
+		}
+	}
 	if err != nil {
 		s.mu.Unlock()
 		s.fail(scopeConfig, err.Error())
 		return
+	}
+	if config.Diarize != s.config.Diarize {
+		s.diarizer = diarizer
 	}
 	reconnect := config.Transcriber != s.config.Transcriber
 	s.config = config
@@ -173,6 +199,9 @@ func (s *Session) update(update *ConfigUpdate) {
 	s.mu.Unlock()
 	if previous != nil {
 		previous.Close()
+	}
+	if closing != nil {
+		closing.Close()
 	}
 	s.emit(ServerEvent{Type: ServerSessionUpdated, Config: &config})
 	if update.Messages != nil {
@@ -196,9 +225,12 @@ func (s *Session) audio(pcm []byte) {
 		s.turn.open = true
 		s.owners = append(s.owners, s.turn)
 	}
-	recognizer := s.recognizer
+	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
 	recognizer.Append(pcm)
+	if diarizer != nil {
+		diarizer.Append(pcm)
+	}
 }
 
 // endSegment sends the segment under way to be transcribed. A segment that is
@@ -217,9 +249,12 @@ func (s *Session) endSegment(keep bool) {
 	} else if len(t.segments) == 0 {
 		s.turn = nil
 	}
-	recognizer := s.recognizer
+	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
 	final := recognizer.Commit()
+	if diarizer != nil {
+		pending.voices = diarizer.Commit()
+	}
 	s.tasks.Go(func() {
 		select {
 		case transcript := <-final:
@@ -281,8 +316,33 @@ func (s *Session) finishTurn(t *turn) {
 		s.emit(ServerEvent{Type: ServerTurnDropped, Turn: t.id, Reason: "no words recognized"})
 		return
 	}
-	s.emit(ServerEvent{Type: ServerTranscriptFinal, Turn: t.id, Text: text, Source: sourceSpoken})
-	s.startReply(text, t.id)
+	speakers := s.speakers(t)
+	s.emit(ServerEvent{Type: ServerTranscriptFinal, Turn: t.id, Text: text, Source: sourceSpoken, Speakers: speakers})
+	s.startReply(text, t.id, speakers)
+}
+
+// speakers returns who spoke in a turn, as far as the diarizer says within
+// speakerWait.
+func (s *Session) speakers(t *turn) []int {
+	timeout := time.NewTimer(speakerWait)
+	defer timeout.Stop()
+	var stretches []Voices
+	for _, pending := range t.segments {
+		if pending.voices == nil {
+			continue
+		}
+		select {
+		case voices := <-pending.voices:
+			if voices.Err == nil {
+				stretches = append(stretches, voices)
+			}
+		case <-timeout.C:
+			return heardSpeakers(stretches)
+		case <-s.ctx.Done():
+			return nil
+		}
+	}
+	return heardSpeakers(stretches)
 }
 
 func (s *Session) text(text string) {
@@ -292,7 +352,7 @@ func (s *Session) text(text string) {
 		return
 	}
 	s.emit(ServerEvent{Type: ServerTranscriptFinal, Text: text, Source: sourceTyped})
-	s.tasks.Go(func() { s.startReply(text, 0) })
+	s.tasks.Go(func() { s.startReply(text, 0, nil) })
 }
 
 // partial shows the words of the oldest segment still being transcribed.
@@ -312,6 +372,10 @@ func (s *Session) partial(delta string) {
 
 func (s *Session) recognizerState(state, detail string) {
 	s.emit(ServerEvent{Type: ServerRecognizer, State: state, Message: detail})
+}
+
+func (s *Session) diarizerState(state, detail string) {
+	s.emit(ServerEvent{Type: ServerDiarizer, State: state, Message: detail})
 }
 
 func (s *Session) cancel(event ClientEvent) {

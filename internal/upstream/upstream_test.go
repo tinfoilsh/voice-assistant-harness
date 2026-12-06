@@ -2,10 +2,13 @@ package upstream
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -377,5 +380,185 @@ func TestRefusedCredentialIsReported(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("a refusal was not reported")
 		}
+	}
+}
+
+// listenerReadAhead is how much audio beyond a frame the stand-in diarization
+// service needs before it answers for the frame, unless it is told otherwise.
+const listenerReadAhead = voice.InputSampleRate / 5
+
+// listener stands in for the diarization service. The value of a frame's
+// first sample names its speaker, and 0 is silence.
+type listener struct {
+	mu          sync.Mutex
+	connections int
+	credentials []string
+	// dropFirst closes the first connection once it has answered for a frame.
+	dropFirst bool
+	// readAhead replaces listenerReadAhead when set.
+	readAhead int
+}
+
+func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != diarizationPath || r.Header.Get(modelHeader) != diarizationModel {
+		http.NotFound(w, r)
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	l.mu.Lock()
+	l.connections++
+	l.credentials = append(l.credentials, r.Header.Get("Authorization"))
+	drop := l.dropFirst && l.connections == 1
+	readAhead := cmp.Or(l.readAhead, listenerReadAhead)
+	l.mu.Unlock()
+	ctx := r.Context()
+	conn.Write(ctx, websocket.MessageText, []byte(`{"type":"`+eventReady+`"}`))
+	var samples []int16
+	answered := 0
+	for {
+		kind, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		if kind != websocket.MessageBinary {
+			continue
+		}
+		for index := 0; index+1 < len(data); index += 2 {
+			samples = append(samples, int16(binary.LittleEndian.Uint16(data[index:])))
+		}
+		var rows [][]int
+		for (answered+1)*frameSamples+readAhead <= len(samples) {
+			row := make([]int, 8)
+			if speaker := samples[answered*frameSamples]; speaker > 0 {
+				row[speaker-1] = 100
+			}
+			rows = append(rows, row)
+			answered++
+		}
+		if len(rows) > 0 {
+			event, _ := json.Marshal(map[string]any{"type": eventActivity, "probabilities": rows})
+			conn.Write(ctx, websocket.MessageText, event)
+			if drop {
+				return
+			}
+		}
+	}
+}
+
+func listening(t *testing.T, service *listener) voice.Upstream {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(service.serve))
+	t.Cleanup(server.Close)
+	router := Unverified("http://router.invalid", http.DefaultClient).WithDiarizer(server.URL + "/")
+	return router.For(func() string { return testCredential }, func() {})
+}
+
+// voiced is PCM in which a speaker talks for some hundredths of a second.
+func voiced(speaker int16, hundredths int) []byte {
+	pcm := make([]byte, 2*frameSamples*hundredths)
+	for index := 0; index < len(pcm); index += 2 {
+		binary.LittleEndian.PutUint16(pcm[index:], uint16(speaker))
+	}
+	return pcm
+}
+
+func heard(t *testing.T, result <-chan voice.Voices) voice.Voices {
+	t.Helper()
+	select {
+	case voices := <-result:
+		return voices
+	case <-time.After(testWait):
+		t.Fatal("the stretch was never answered")
+		return voice.Voices{}
+	}
+}
+
+// spoke reports whether the speakers spoke for these hundredths of a second.
+func spoke(voices voice.Voices, hundredths ...int) bool {
+	if voices.Err != nil || len(voices.Seconds) < len(hundredths) {
+		return false
+	}
+	for speaker, seconds := range voices.Seconds {
+		want := 0
+		if speaker < len(hundredths) {
+			want = hundredths[speaker]
+		}
+		if math.Abs(seconds-float64(want)/100) > 1e-6 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
+	service := &listener{}
+	up := listening(t, service)
+	seen := newStates()
+	diarizer := up.Diarize(context.Background(), seen.report)
+	defer diarizer.Close()
+
+	if empty := heard(t, diarizer.Commit()); empty.Err != nil || len(empty.Seconds) != 0 {
+		t.Fatalf("a commit without audio returned %+v", empty)
+	}
+	diarizer.Append(voiced(1, 60))
+	diarizer.Append(voiced(1, 40))
+	first := diarizer.Commit()
+	diarizer.Append(voiced(2, 50))
+	diarizer.Append(voiced(1, 25))
+	second := diarizer.Commit()
+	if voices := heard(t, first); !spoke(voices, 100) {
+		t.Fatalf("first stretch %+v", voices)
+	}
+	if voices := heard(t, second); !spoke(voices, 25, 50) {
+		t.Fatalf("second stretch %+v", voices)
+	}
+	if len(service.credentials) != 1 || service.credentials[0] != "" {
+		t.Fatalf("the diarization service received the caller's credential: %q", service.credentials)
+	}
+}
+
+func TestDiarizerKeepsTheNextStretchOutOfAnAnswer(t *testing.T) {
+	// The service answers so late that one event holds the end of a stretch
+	// and the start of the next.
+	up := listening(t, &listener{readAhead: voice.InputSampleRate / 2})
+	diarizer := up.Diarize(context.Background(), newStates().report)
+	defer diarizer.Close()
+
+	diarizer.Append(voiced(1, 100))
+	first := diarizer.Commit()
+	diarizer.Append(voiced(2, 80))
+	if voices := heard(t, first); !spoke(voices, 100) {
+		t.Fatalf("first stretch %+v", voices)
+	}
+}
+
+func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
+	service := &listener{dropFirst: true}
+	up := listening(t, service)
+	seen := newStates()
+	diarizer := up.Diarize(context.Background(), seen.report)
+	defer diarizer.Close()
+
+	seen.await(t, StateReady)
+	diarizer.Append(voiced(1, 100))
+	if lost := heard(t, diarizer.Commit()); lost.Err == nil {
+		t.Fatalf("a stretch on a dropped connection returned %+v", lost)
+	}
+	seen.await(t, StateError)
+	seen.await(t, StateReady)
+	diarizer.Append(voiced(2, 30))
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 30) {
+		t.Fatalf("after reconnecting: %+v", voices)
+	}
+}
+
+func TestDiarizeWithoutAServiceReturnsNone(t *testing.T) {
+	up := Unverified("http://router.invalid", http.DefaultClient).For(func() string { return testCredential }, func() {})
+	if diarizer := up.Diarize(context.Background(), func(string, string) {}); diarizer != nil {
+		t.Fatalf("a router without a diarization service returned %T", diarizer)
 	}
 }

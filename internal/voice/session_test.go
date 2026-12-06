@@ -34,7 +34,41 @@ type stubUpstream struct {
 	// speechGate, when set, holds each sentence's audio back until it
 	// receives.
 	speechGate chan struct{}
+	// voices is the diarizer's answer for each stretch, in order; a stretch
+	// beyond them gets none. Without it the service has no diarizer.
+	voices   []Voices
+	diarizer *stubDiarizer
 }
+
+type stubDiarizer struct {
+	up       *stubUpstream
+	appended int
+	closed   bool
+}
+
+func (u *stubUpstream) Diarize(_ context.Context, state func(string, string)) Diarizer {
+	if u.voices == nil {
+		return nil
+	}
+	state("ready", "")
+	u.diarizer = &stubDiarizer{up: u}
+	return u.diarizer
+}
+
+func (d *stubDiarizer) Append(pcm []byte) { d.appended += len(pcm) }
+
+func (d *stubDiarizer) Commit() <-chan Voices {
+	result := make(chan Voices, 1)
+	d.up.mu.Lock()
+	if len(d.up.voices) > 0 {
+		result <- d.up.voices[0]
+		d.up.voices = d.up.voices[1:]
+	}
+	d.up.mu.Unlock()
+	return result
+}
+
+func (d *stubDiarizer) Close() { d.closed = true }
 
 type stubTurn struct {
 	reasoning string
@@ -581,5 +615,134 @@ func TestGateSettingsAreChecked(t *testing.T) {
 		if refused := c.next(ServerError, c.count(ServerError)); refused.Scope != scopeConfig || !strings.Contains(refused.Message, field) {
 			t.Fatalf("refusal of %s: %+v", field, refused)
 		}
+	}
+}
+
+func diarized() *ConfigUpdate {
+	on := true
+	return &ConfigUpdate{Diarize: &on}
+}
+
+func TestDiarizedTurnsNameTheirSpeakers(t *testing.T) {
+	up := &stubUpstream{
+		turns: []stubTurn{{text: "Hello."}, {text: "Noon."}, {text: "Typed answer."}},
+		voices: []Voices{
+			{Seconds: []float64{0, 2}},
+			// One turn in two stretches: the first speaker for 1.2 s, the
+			// second for 0.9 s, and a third too briefly to be named.
+			{Seconds: []float64{1, 0, 0.2}}, {Seconds: []float64{0.2, 0.9}},
+		},
+	}
+	c := newClient(t, up, diarized())
+	c.say(up, "Hello there.")
+	c.playAll(1)
+	if final := c.next(ServerTranscriptFinal, 1); final.Text != "Hello there." || !slices.Equal(final.Speakers, []int{2}) {
+		t.Fatalf("first turn %+v", final)
+	}
+	c.say(up, "What time is it?", "About noon?")
+	c.playAll(2)
+	if final := c.next(ServerTranscriptFinal, 2); !slices.Equal(final.Speakers, []int{1, 2}) {
+		t.Fatalf("second turn %+v", final)
+	}
+	c.session.Handle(ClientEvent{Type: ClientText, Text: "A typed question"})
+	c.playAll(3)
+
+	want := []string{
+		"user:Speaker 2: Hello there.", "assistant:Hello.",
+		"user:Speakers 1 and 2: What time is it? About noon?", "assistant:Noon.",
+		"user:A typed question", "assistant:Typed answer.",
+	}
+	if got := c.history(); !slices.Equal(got, want) {
+		t.Fatalf("history %q", got)
+	}
+	if instructions := deref(up.requests[0].Messages[0].Content); !strings.HasSuffix(instructions, speakerInstructions) {
+		t.Fatalf("the reply model was not told about the labels: %q", instructions)
+	}
+	if heard := up.diarizer.appended; heard != 3*640 {
+		t.Fatalf("the diarizer got %d bytes of the three stretches", heard)
+	}
+
+	off := false
+	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: &ConfigUpdate{Diarize: &off}})
+	if updated := c.next(ServerSessionUpdated, 1); updated.Config.Diarize || !up.diarizer.closed {
+		t.Fatalf("switched off: config %+v, diarizer closed %v", updated.Config, up.diarizer.closed)
+	}
+}
+
+func TestATurnWaitsOnlyBrieflyForItsSpeakers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}, voices: []Voices{}}
+		c := newClient(t, up, diarized())
+		began := time.Now()
+		c.say(up, "Hello there.")
+		synctest.Wait()
+		if c.count(ServerTranscriptFinal) != 0 {
+			t.Fatal("the turn did not wait for its speakers")
+		}
+		final := c.next(ServerTranscriptFinal, 1)
+		if waited := time.Since(began); waited != speakerWait || final.Speakers != nil {
+			t.Fatalf("after %v: %+v", waited, final)
+		}
+		c.playAll(1)
+		if got := c.history(); !slices.Equal(got, []string{"user:Hello there.", "assistant:Hello."}) {
+			t.Fatalf("history %q", got)
+		}
+	})
+}
+
+func TestDiarizeNeedsADiarizer(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}}
+	c := newClient(t, up, diarized())
+	if ready := c.next(ServerSessionReady, 1); ready.Config.Diarize {
+		t.Fatalf("a session without a diarizer opened with %+v", ready.Config)
+	}
+	if failed := c.next(ServerError, 1); failed.Scope != scopeDiarizer || failed.Message != noDiarizer {
+		t.Fatalf("error %+v", failed)
+	}
+	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: diarized()})
+	if failed := c.next(ServerError, 2); failed.Scope != scopeConfig || failed.Message != noDiarizer || c.count(ServerSessionUpdated) != 0 {
+		t.Fatalf("error %+v, events %v", failed, c.types())
+	}
+	c.say(up, "Hello there.")
+	c.playAll(1)
+	if got := c.history(); !slices.Equal(got, []string{"user:Hello there.", "assistant:Hello."}) {
+		t.Fatalf("history %q", got)
+	}
+}
+
+func TestGateReadsLinesWithoutTheirSpeakers(t *testing.T) {
+	up := &stubUpstream{
+		decide: byName, turns: []stubTurn{{text: "Unheard."}, {text: "It is noon."}},
+		voices: []Voices{{Seconds: []float64{1}}, {Seconds: []float64{0.4, 1.5}}},
+	}
+	on := true
+	c := newClient(t, up, &ConfigUpdate{Gate: &on, Diarize: &on})
+	c.say(up, "Did you lock the door?")
+	c.next(ServerTurnPassed, 1)
+	c.say(up, DefaultName+", what time is it?")
+	c.playAll(1)
+
+	want := []string{"user:Speaker 1: Did you lock the door?\nSpeakers 2 and 1: " + DefaultName + ", what time is it?", "assistant:It is noon."}
+	if got := c.history(); !slices.Equal(got, want) {
+		t.Fatalf("history %q", got)
+	}
+	if input := up.decisions[1].Input; !strings.HasSuffix(input, "\nDid you lock the door?\n"+gateLatest+DefaultName+", what time is it?") {
+		t.Fatalf("the gate read %q", input)
+	}
+	instructions := deref(up.requests[1].Messages[0].Content)
+	if strings.Contains(instructions, roomUnlabeled) || !strings.HasSuffix(instructions, speakerInstructions) {
+		t.Fatalf("instructions %q", instructions)
+	}
+}
+
+func TestSpeakerLabelsAreTakenOffAgain(t *testing.T) {
+	for _, speakers := range [][]int{{1}, {2, 1}, {3, 1, 12}} {
+		line := speakerLabel(speakers) + "Speaker 9: said the sign."
+		if got := speakerPrefix.ReplaceAllString(line, ""); got != "Speaker 9: said the sign." {
+			t.Errorf("speakers %v: %q became %q", speakers, line, got)
+		}
+	}
+	if plain := "Speakers of the house: order."; speakerPrefix.MatchString(plain) || speakerLabel(nil) != "" {
+		t.Errorf("a line without a label was taken for one, or no speakers got a label")
 	}
 }

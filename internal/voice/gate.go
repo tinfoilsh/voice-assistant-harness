@@ -23,9 +23,11 @@ const (
 		"The lines come from speech recognition: words can be wrong, a sentence can be split over several " +
 		"lines, and the name %[1]s is often misspelled."
 	// roomInstructions follow a session's instructions while its gate is on.
+	// Without a diarizer they say so with roomUnlabeled.
 	roomInstructions = "Your name is %s. Several people are talking near you. The user messages hold everything they " +
-		"said, one line for each turn, without telling the speakers apart, and many lines were said to each other " +
+		"said, one line for each turn%s, and many lines were said to each other " +
 		"and not to you. The latest line is meant for you: answer it, and use the earlier lines as context only."
+	roomUnlabeled = ", without telling the speakers apart"
 
 	// unansweredSeparator keeps each turn of a gated session on its own line.
 	unansweredSeparator = "\n"
@@ -38,7 +40,7 @@ const (
 )
 
 // gateInput is the conversation as the gate reads it: the last context lines
-// that were said, then the turn to judge.
+// that were said, without their speakers, then the turn to judge.
 func gateInput(name string, context int, history []Message, latest string) string {
 	var lines []string
 	for _, message := range history {
@@ -46,7 +48,9 @@ func gateInput(name string, context int, history []Message, latest string) strin
 		switch {
 		case content == "":
 		case message.Role == "user":
-			lines = append(lines, strings.Split(content, unansweredSeparator)...)
+			for _, line := range strings.Split(content, unansweredSeparator) {
+				lines = append(lines, speakerPrefix.ReplaceAllString(line, ""))
+			}
 		case message.Role == "assistant":
 			lines = append(lines, fmt.Sprintf(gateSpeaker, name, content))
 		}

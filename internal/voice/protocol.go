@@ -31,6 +31,7 @@ const (
 	ServerSessionReady      = "session.ready"
 	ServerSessionUpdated    = "session.updated"
 	ServerRecognizer        = "recognizer"
+	ServerDiarizer          = "diarizer"
 	ServerTranscriptPartial = "transcript.partial"
 	ServerTranscriptFinal   = "transcript.final"
 	ServerTurnDropped       = "turn.dropped"
@@ -102,6 +103,9 @@ type Config struct {
 	GateThreshold float64 `json:"gate_threshold"`
 	GateContext   int     `json:"gate_context"`
 	Name          string  `json:"name"`
+	// Diarize tells the people who speak apart by their voices: each spoken
+	// turn names its speakers, numbered in the order they were first heard.
+	Diarize bool `json:"diarize"`
 }
 
 // ConfigUpdate changes the fields it names.
@@ -119,6 +123,7 @@ type ConfigUpdate struct {
 	GateThreshold   *float64           `json:"gate_threshold,omitempty"`
 	GateContext     *int               `json:"gate_context,omitempty"`
 	Name            *string            `json:"name,omitempty"`
+	Diarize         *bool              `json:"diarize,omitempty"`
 	// Messages replaces the conversation so far, for a client that keeps it.
 	Messages *[]Message `json:"messages,omitempty"`
 }
@@ -157,6 +162,8 @@ type ServerEvent struct {
 	Delta    string  `json:"delta,omitempty"`
 	Source   string  `json:"source,omitempty"`
 	Merged   bool    `json:"merged,omitempty"`
+	// transcript.final: who spoke in the turn, the one who spoke most first.
+	Speakers []int `json:"speakers,omitempty"`
 	// audio: OutputSampleRate PCM and where it starts in the reply's audio.
 	Audio       []byte `json:"audio,omitempty"`
 	FirstSample *int   `json:"first_sample,omitempty"`

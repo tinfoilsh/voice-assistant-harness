@@ -73,6 +73,8 @@ func (u *stub) Chat(ctx context.Context, request voice.ChatRequest, delta func(v
 
 func (u *stub) Decide(context.Context, voice.DecisionRequest) (float64, error) { return 1, nil }
 
+func (u *stub) Diarize(context.Context, func(string, string)) voice.Diarizer { return nil }
+
 func (u *stub) Speak(ctx context.Context, request voice.SpeechRequest, audio func([]byte)) error {
 	pcm := make([]byte, replyPCMLen)
 	for index := 0; index < len(pcm); index += 2 {

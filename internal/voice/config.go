@@ -107,6 +107,9 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 	if u.Gate != nil {
 		c.Gate = *u.Gate
 	}
+	if u.Diarize != nil {
+		c.Diarize = *u.Diarize
+	}
 	if u.GateThreshold != nil {
 		if !(*u.GateThreshold > 0 && *u.GateThreshold <= 1) {
 			return c, fmt.Errorf("gate_threshold must be above 0 and at most 1")

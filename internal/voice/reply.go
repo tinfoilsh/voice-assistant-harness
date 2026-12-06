@@ -48,7 +48,10 @@ const (
 	finishLength = "length"
 )
 
-var errReplyRunning = errors.New("the conversation cannot be replaced while a reply is running")
+var (
+	errReplyRunning = errors.New("the conversation cannot be replaced while a reply is running")
+	errNoDiarizer   = errors.New(noDiarizer)
+)
 
 // reply is the assistant's answer to a turn. Session.mu guards its fields
 // below the channels.
@@ -119,7 +122,7 @@ func (s *Session) mark(r *reply, name string) {
 // Speech that follows a reply the caller heard nothing of continues the turn
 // that reply answered. With the gate on, a spoken turn's reply is produced at
 // once and held until the gate's verdict; a typed turn is always answered.
-func (s *Session) startReply(text string, turn int) {
+func (s *Session) startReply(text string, turn int, speakers []int) {
 	if !s.lockFlow(s.ctx) {
 		return
 	}
@@ -137,8 +140,11 @@ func (s *Session) startReply(text string, turn int) {
 	if gated {
 		input = gateInput(s.config.Name, s.config.GateContext, s.history, latest)
 	}
-	if s.config.Gate {
+	if s.config.Gate || s.config.Diarize {
 		separator = unansweredSeparator
+	}
+	if s.config.Diarize {
+		text = speakerLabel(speakers) + text
 	}
 	merged := len(s.history) > 0 && s.history[len(s.history)-1].Role == "user"
 	if merged {
@@ -251,7 +257,14 @@ func (s *Session) run(r *reply) {
 func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 	instructions := r.config.Instructions
 	if r.config.Gate {
-		instructions += "\n\n" + fmt.Sprintf(roomInstructions, r.config.Name)
+		unlabeled := roomUnlabeled
+		if r.config.Diarize {
+			unlabeled = ""
+		}
+		instructions += "\n\n" + fmt.Sprintf(roomInstructions, r.config.Name, unlabeled)
+	}
+	if r.config.Diarize {
+		instructions += "\n\n" + speakerInstructions
 	}
 	s.mu.Lock()
 	messages := append([]Message{{Role: "system", Content: &instructions}}, s.history...)

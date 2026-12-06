@@ -19,6 +19,26 @@ type Upstream interface {
 	// Decide returns how likely the answer to a yes-or-no question about a
 	// text is yes.
 	Decide(ctx context.Context, request DecisionRequest) (float64, error)
+	// Diarize opens a diarizer that lasts until it is closed, or returns nil
+	// when the service has none. It calls state when its connection changes.
+	Diarize(ctx context.Context, state func(state, detail string)) Diarizer
+}
+
+// Diarizer tells the speakers of a conversation apart, a stretch of speech
+// at a time.
+type Diarizer interface {
+	// Append adds audio to the stretch under way.
+	Append(pcm []byte)
+	// Commit ends the stretch. The channel receives once who spoke in it.
+	Commit() <-chan Voices
+	Close()
+}
+
+// Voices is how long each speaker spoke in a stretch: Seconds[0] is the
+// first speaker the diarizer heard in the conversation.
+type Voices struct {
+	Seconds []float64
+	Err     error
 }
 
 // Transcriber recognizes speech a segment at a time.
