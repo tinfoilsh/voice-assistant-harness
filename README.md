@@ -29,7 +29,7 @@ A harness outside an enclave has no attestation: its client is given the public 
 
 ## Deployment
 
-[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller; `VOICE_MAX_SESSIONS` bounds the sessions served at once (64 by default).
+[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller and which is the only host the enclave may reach; `VOICE_MAX_SESSIONS` bounds the sessions served at once (64 by default).
 
 ```sh
 tinfoil container create voice --config tinfoil-config.json
