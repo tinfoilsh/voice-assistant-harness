@@ -20,6 +20,9 @@ const (
 	realtimeSubprotocol = "realtime"
 	// maxRealtimeEvent bounds one event from the recognizer.
 	maxRealtimeEvent = 4 << 20
+	// maxQueuedAudio bounds the audio held for a recognizer that is slow or
+	// reconnecting: two minutes of speech.
+	maxQueuedAudio   = 120 * voice.InputSampleRate * 2
 	realtimeConnect  = 10 * time.Second
 	realtimePing     = 15 * time.Second
 	reconnectFirst   = 500 * time.Millisecond
@@ -49,9 +52,11 @@ type transcriber struct {
 	stopped chan struct{}
 
 	mu sync.Mutex
-	// queue holds what is yet to be sent; wake signals that it grew.
-	queue []command
-	wake  chan struct{}
+	// queue holds what is yet to be sent, queued the bytes of audio in it;
+	// wake signals that it grew.
+	queue  []command
+	queued int
+	wake   chan struct{}
 	// waiting holds the commits sent and not yet answered, oldest first.
 	waiting  []chan voice.Transcript
 	buffered bool
@@ -77,10 +82,17 @@ func (c *caller) Transcribe(ctx context.Context, model string, partial func(stri
 	return t
 }
 
+// Append queues audio for the segment under way. Audio beyond what the queue
+// may hold is dropped.
 func (t *transcriber) Append(pcm []byte) {
 	t.mu.Lock()
+	if t.queued+len(pcm) > maxQueuedAudio {
+		t.mu.Unlock()
+		return
+	}
 	t.buffered = true
 	t.queue = append(t.queue, command{audio: pcm})
+	t.queued += len(pcm)
 	t.mu.Unlock()
 	t.signal()
 }
@@ -200,7 +212,7 @@ func (t *transcriber) send(ctx context.Context, conn *websocket.Conn) {
 	for {
 		t.mu.Lock()
 		queue := t.queue
-		t.queue = nil
+		t.queue, t.queued = nil, 0
 		t.mu.Unlock()
 		for _, next := range queue {
 			var err error
@@ -261,7 +273,7 @@ func (t *transcriber) fail(reason string) {
 			pending = append(pending, next.commit)
 		}
 	}
-	t.waiting, t.queue, t.buffered = nil, nil, false
+	t.waiting, t.queue, t.queued, t.buffered = nil, nil, 0, false
 	t.mu.Unlock()
 	for _, final := range pending {
 		final <- voice.Transcript{Err: errors.New(reason)}

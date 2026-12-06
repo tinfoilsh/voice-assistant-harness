@@ -315,3 +315,14 @@ func TestTranscriberReportsARefusedConnection(t *testing.T) {
 	seen.await(t, StateError)
 	transcriber.Close()
 }
+
+func TestTranscriberBoundsQueuedAudio(t *testing.T) {
+	queue := &transcriber{wake: make(chan struct{}, 1)}
+	chunk := make([]byte, maxQueuedAudio/4)
+	for range 6 {
+		queue.Append(chunk)
+	}
+	if len(queue.queue) != 4 || queue.queued != maxQueuedAudio {
+		t.Fatalf("the queue holds %d chunks and %d bytes", len(queue.queue), queue.queued)
+	}
+}
