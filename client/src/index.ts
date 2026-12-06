@@ -3,7 +3,8 @@ export { VoiceConnection, sessionKey, SESSION_KEY_FORMAT, SESSION_KEY_ID, type C
 export { Capture, type CaptureHandlers } from "./capture.js";
 export { Player, type PlayerHandlers } from "./player.js";
 export { SpeechDetector, type DetectorOptions } from "./vad.js";
-export { Endpointer, WINDOW_MS, WINDOW_SAMPLES, type EndpointerOptions, type EndpointEvent } from "./endpointer.js";
+export { TurnDetector } from "./turn.js";
 export { whisperFeatures, MEL_BANDS, MEL_FRAMES, TURN_SAMPLES } from "./logmel.js";
+export { Endpointer, WINDOW_MS, WINDOW_SAMPLES, type EndpointerOptions, type EndpointEvent } from "./endpointer.js";
 export { decodePCM, encodePCM } from "./pcm.js";
 export * from "./protocol.js";

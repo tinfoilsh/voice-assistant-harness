@@ -1,12 +1,10 @@
-import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Config, type ConfigUpdate, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
+import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Config, type ConfigUpdate, type EndpointEvent, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
   "voxtral-tts": ["neutral_female", "neutral_male", "casual_female", "casual_male", "cheerful_female"],
 };
 const THINKING = ["none", "low", "high", "xhigh", "max"];
-/** Silence that ends a turn; a turn's end is detected this long after its last speech. */
-const END_SILENCE_MS = 640;
 const RETRY_SECONDS = [1, 2, 4, 8];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -78,7 +76,8 @@ let assistant: VoiceAssistant | undefined;
 let settings: ConfigUpdate = {};
 let history: Message[] = [];
 let attempt = 0;
-let lastTurnEnd = 0;
+/** When the speech of the turn that ended last stopped, as this page detected it. */
+let lastSpeechEnd = 0;
 let partialBubble: HTMLElement | undefined;
 /** The bubble of each spoken turn, to mark what the gate decided about it. */
 const turnBubbles = new Map<number, HTMLElement>();
@@ -235,12 +234,12 @@ function onEvent(event: ServerEvent) {
       break;
     }
     case "response.start": {
-      const fromSpeech = Boolean(event.turn) && lastTurnEnd > 0;
+      const fromSpeech = Boolean(event.turn) && lastSpeechEnd > 0;
       const asked = event.turn ? turnBubbles.get(event.turn) : undefined;
       if (asked && event.config.gate) addTag(asked, `answered${verdict(event.probability)}${event.reason ? `: ${event.reason}` : ""}`);
       replies.set(event.response, {
         id: event.response,
-        origin: fromSpeech ? lastTurnEnd - END_SILENCE_MS : at,
+        origin: fromSpeech ? lastSpeechEnd : at,
         fromSpeech,
         generated: "",
         thinking: "",
@@ -292,6 +291,20 @@ function onEvent(event: ServerEvent) {
       bubble("note", `${event.scope}: ${event.message}`);
       if (event.scope !== "protocol") banner(`${event.scope}: ${event.message}`, "warn");
       break;
+  }
+}
+
+/** What the event log says about a decision of turn detection. */
+function endpointNote(event: EndpointEvent): string {
+  switch (event.kind) {
+    case "turn_check":
+      return `the turn sounds complete with probability ${event.probability?.toFixed(2)}, answered in ${Math.round(event.inferenceMs ?? 0)} ms`;
+    case "turn_held":
+      return "held open: the turn did not sound complete";
+    case "turn_end":
+      return `after ${Math.round(event.silenceMs)} ms of silence`;
+    default:
+      return "";
   }
 }
 
@@ -381,12 +394,13 @@ async function connect() {
       session: { ...settings, ...(history.length ? { messages: history } : {}) },
       tools,
       detector: { modelURL: "/silero_vad.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
+      turnDetector: { modelURL: "/smart-turn-v3.2-cpu.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
       bargeIn: $<HTMLSelectElement>("sel-barge").value as "speech" | "off",
       onEvent,
       onActivity: showActivity,
       onEndpoint: (event) => {
-        if (event.kind === "turn_end") lastTurnEnd = now();
-        log(`endpoint.${event.kind}`);
+        if (event.kind === "turn_end") lastSpeechEnd = now() - event.silenceMs;
+        log(`endpoint.${event.kind}`, endpointNote(event));
       },
       onLevel: (rms) => ($("meter-bar").style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 180))}%`),
       onMicrophoneEnded: () => {
@@ -399,6 +413,7 @@ async function connect() {
     closed(error instanceof Error ? error : new Error(String(error)));
     return;
   }
+  assistant.setTurnHold($<HTMLInputElement>("chk-turn").checked);
   attempt = 0;
   va.state.session = "open";
   setPill("conn", "ok", "open");
@@ -517,6 +532,7 @@ $<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: N
 $<HTMLInputElement>("chk-diarize").onchange = (event) => choose({ diarize: (event.target as HTMLInputElement).checked });
 $<HTMLInputElement>("num-context").onchange = (event) => choose({ gate_context: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
+$<HTMLInputElement>("chk-turn").onchange = (event) => assistant?.setTurnHold((event.target as HTMLInputElement).checked);
 $<HTMLFormElement>("form-text").onsubmit = async (event) => {
   event.preventDefault();
   const input = $<HTMLInputElement>("inp-text");

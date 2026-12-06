@@ -45,6 +45,9 @@
         </select>
       </label>
       <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+      <label title="An end-of-turn model in this page listens to each turn. When the silence that ends a turn has passed and the turn does not sound complete, the assistant keeps listening, until 1.5 s of silence. The event log notes each turn that was held open.">
+        <input type="checkbox" id="chk-turn" checked> wait longer when a turn sounds unfinished
+      </label>
       <label title="A decision model judges each spoken turn, and the assistant stays silent unless the turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. Turns it does not answer stay in the conversation. Typed messages are always answered.">
         <input type="checkbox" id="chk-gate"> answer only when addressed, as
         <input type="text" id="inp-name" size="8" maxlength="64" title="The name people call the assistant">

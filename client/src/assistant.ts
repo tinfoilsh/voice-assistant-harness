@@ -1,15 +1,21 @@
 import { Capture } from "./capture.js";
 import { VoiceConnection, type ConnectionOptions } from "./connection.js";
-import { Endpointer, WINDOW_MS, type EndpointEvent, type EndpointerOptions } from "./endpointer.js";
+import { Endpointer, WINDOW_MS, WINDOW_SAMPLES, type EndpointEvent, type EndpointerOptions } from "./endpointer.js";
+import { TURN_SAMPLES } from "./logmel.js";
 import { decodePCM, encodePCM } from "./pcm.js";
 import { Player } from "./player.js";
 import type { ClientEvent, Config, ConfigUpdate, Message, ServerEvent } from "./protocol.js";
+import { TurnDetector } from "./turn.js";
 import { SpeechDetector, type DetectorOptions } from "./vad.js";
 
 /** Audio kept from before a segment opened, so that its first sounds are not lost. */
 const PREROLL_MS = 320;
 /** Speech needed to interrupt a reply that is audible; echoes are often shorter. */
 const BARGE_IN_SPEECH_MS = 280;
+/** Time set aside for the end-of-turn model's answer, about twice what it takes on a fast desktop processor. */
+const TURN_CHECK_LEAD_MS = 256;
+/** The probability from which the end-of-turn model counts a turn as complete. */
+const TURN_COMPLETE = 0.5;
 
 /** A function the model may call; it runs in the page. */
 export interface Tool {
@@ -28,6 +34,11 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   tools?: Tool[];
   /** Where the page serves the speech detector's model and runtime. */
   detector: DetectorOptions;
+  /**
+   * Where the page serves the end-of-turn model and its runtime. With it, a
+   * turn that does not sound complete is held open for a longer silence.
+   */
+  turnDetector?: DetectorOptions;
   endpointing?: EndpointerOptions;
   /**
    * Whether speaking over a reply interrupts it. With "off" the microphone is
@@ -70,12 +81,16 @@ export class VoiceAssistant {
   private bargeIn: "speech" | "off";
   private capture: Capture | undefined;
   private detector: SpeechDetector | undefined;
+  private turnDetector: TurnDetector | undefined;
+  private turnHold = true;
   private player: Player | undefined;
   private reply: Reply | undefined;
   private activity: Activity = "idle";
   private listening = false;
   private segmentOpen = false;
   private preroll: Int16Array[] = [];
+  /** The windows of the turn under way, as far back as the end-of-turn model reads. */
+  private turnAudio: Int16Array[] | undefined;
   /** Windows wait here so that they are scored in order. */
   private scoring: Promise<void> = Promise.resolve();
 
@@ -83,7 +98,7 @@ export class VoiceAssistant {
     this.options = options;
     this.bargeIn = options.bargeIn ?? "speech";
     this.tools = new Map((options.tools ?? []).map((tool) => [tool.definition.function.name, tool]));
-    this.endpointer = new Endpointer(options.endpointing);
+    this.endpointer = new Endpointer({ checkLeadMs: options.turnDetector ? TURN_CHECK_LEAD_MS : undefined, ...options.endpointing });
     const session: ConfigUpdate = { ...options.session };
     if (options.tools?.length) session.tools = options.tools.map((tool) => tool.definition);
     this.connection = new VoiceConnection({
@@ -169,6 +184,11 @@ export class VoiceAssistant {
     this.bargeIn = mode;
   }
 
+  /** Whether a turn that does not sound complete is held open. It takes a `turnDetector`. */
+  setTurnHold(on: boolean): void {
+    this.turnHold = on;
+  }
+
   /** Stops the reply under way. */
   async stop(): Promise<void> {
     await this.interrupt("stop");
@@ -181,13 +201,14 @@ export class VoiceAssistant {
 
   private async release(): Promise<void> {
     this.listening = false;
-    const { capture, player, detector } = this;
-    this.capture = this.player = this.detector = undefined;
-    await Promise.allSettled([capture?.close(), player?.close(), detector?.close()]);
+    const { capture, player, detector, turnDetector } = this;
+    this.capture = this.player = this.detector = this.turnDetector = undefined;
+    await Promise.allSettled([capture?.close(), player?.close(), detector?.close(), turnDetector?.close()]);
   }
 
   private async prepareCapture(): Promise<Capture> {
     this.detector ??= await SpeechDetector.create(this.options.detector);
+    this.turnDetector ??= this.options.turnDetector && (await TurnDetector.create(this.options.turnDetector));
     this.capture ??= await Capture.create({
       onFrame: (pcm) => {
         this.scoring = this.scoring.then(() => this.onWindow(pcm)).catch(() => {});
@@ -230,11 +251,15 @@ export class VoiceAssistant {
     if (events.some((event) => event.kind === "segment_start")) {
       this.segmentOpen = true;
       for (const earlier of this.preroll) outgoing.push({ type: "audio", audio: encodePCM(earlier) });
+      this.turnAudio ??= [...this.preroll];
     }
     if (this.segmentOpen) outgoing.push({ type: "audio", audio: encodePCM(pcm) });
     this.remember(pcm);
+    this.turnAudio?.push(pcm);
+    if (this.turnAudio && this.turnAudio.length > TURN_SAMPLES / WINDOW_SAMPLES) this.turnAudio.shift();
     for (const event of events) {
-      this.options.onEndpoint?.(event);
+      // A check is reported once it has its answer.
+      if (event.kind !== "turn_check") this.options.onEndpoint?.(event);
       if (event.kind === "speech_confirmed") {
         if (!this.reply || this.reply.done) this.setActivity("hearing");
       } else if (event.kind === "segment_end") {
@@ -245,12 +270,27 @@ export class VoiceAssistant {
         outgoing.push({ type: "turn.end" });
       }
     }
+    if (!this.endpointer.turnOpen && !this.endpointer.inSegment) this.turnAudio = undefined;
     if (outgoing.length) this.connection.send(...outgoing);
     const reply = this.reply;
     if (reply && !reply.done && !reply.stopped && this.endpointer.inSegment && this.endpointer.confirmed) {
       const needed = reply.audible ? BARGE_IN_SPEECH_MS : 0;
       if (this.endpointer.voicedMs >= needed) void this.interrupt("barge_in");
     }
+    if (events.some((event) => event.kind === "turn_check")) await this.checkTurn();
+  }
+
+  /** Asks the end-of-turn model about the turn so far, and holds the turn open unless it sounds complete. */
+  private async checkTurn(): Promise<void> {
+    const windows = this.turnAudio;
+    // The answer occupies the thread that feeds the player, so nothing is asked while a reply is audible.
+    if (!this.turnDetector || !this.turnHold || !windows || this.reply?.audible) return;
+    const audio = new Int16Array(windows.length * WINDOW_SAMPLES);
+    windows.forEach((window, index) => audio.set(window, index * WINDOW_SAMPLES));
+    const started = performance.now();
+    const probability = await this.turnDetector.probability(audio);
+    if (probability < TURN_COMPLETE) this.endpointer.hold();
+    this.options.onEndpoint?.({ kind: "turn_check", probability, inferenceMs: performance.now() - started });
   }
 
   private remember(pcm: Int16Array): void {
@@ -264,6 +304,7 @@ export class VoiceAssistant {
       this.segmentOpen = false;
       this.connection.send({ type: "segment.end", discard: true });
     }
+    this.turnAudio = undefined;
     this.endpointer.reset();
     this.detector?.reset();
   }

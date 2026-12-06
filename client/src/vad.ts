@@ -9,10 +9,18 @@ const STATE_SHAPE = [2, 1, 128] as const;
 const STATE_SIZE = STATE_SHAPE[0] * STATE_SHAPE[1] * STATE_SHAPE[2];
 
 export interface DetectorOptions {
-  /** Where the page serves `silero_vad.onnx` from this package's assets. */
+  /** Where the page serves the detector's model from this package's assets. */
   modelURL: string;
   /** Where the page serves onnxruntime-web's `ort-wasm-simd-threaded.wasm`. */
   wasmURL: string;
+}
+
+/** Opens a model on the WebAssembly runtime that the page serves. */
+export async function openModel(options: DetectorOptions): Promise<ort.InferenceSession> {
+  ort.env.wasm.wasmPaths = { wasm: new URL(options.wasmURL, location.href).href };
+  // One thread needs no cross-origin isolation.
+  ort.env.wasm.numThreads = 1;
+  return ort.InferenceSession.create(options.modelURL, { executionProviders: ["wasm"] });
 }
 
 /** Scores how likely each window of audio is speech, in the page. */
@@ -26,12 +34,9 @@ export class SpeechDetector {
     this.session = session;
   }
 
+  /** `modelURL` is where the page serves `silero_vad.onnx`. */
   static async create(options: DetectorOptions): Promise<SpeechDetector> {
-    ort.env.wasm.wasmPaths = { wasm: new URL(options.wasmURL, location.href).href };
-    // One thread needs no cross-origin isolation and is ample for a 2 MB model.
-    ort.env.wasm.numThreads = 1;
-    const session = await ort.InferenceSession.create(options.modelURL, { executionProviders: ["wasm"] });
-    return new SpeechDetector(session);
+    return new SpeechDetector(await openModel(options));
   }
 
   reset(): void {

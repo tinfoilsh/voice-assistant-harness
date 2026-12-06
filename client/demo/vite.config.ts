@@ -8,15 +8,16 @@ import { defineConfig, type Plugin } from "vite";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 
+const MODELS = ["silero_vad.onnx", "smart-turn-v3.2-cpu.onnx"];
 const RUNTIME = "ort-wasm-simd-threaded.wasm";
 
-/** Puts the speech detector's model and runtime among the files the page's own origin serves, before they are listed. */
+/** Puts the detectors' models and runtime among the files the page's own origin serves, before they are listed. */
 function detectorAssets(): Plugin {
   return {
     name: "detector-assets",
     config() {
       mkdirSync(resolve(here, "public"), { recursive: true });
-      cpSync(resolve(root, "assets/silero_vad.onnx"), resolve(here, "public/silero_vad.onnx"));
+      for (const model of MODELS) cpSync(resolve(root, "assets", model), resolve(here, "public", model));
       cpSync(resolve(root, "node_modules/onnxruntime-web/dist", RUNTIME), resolve(here, "public", RUNTIME));
     },
   };
