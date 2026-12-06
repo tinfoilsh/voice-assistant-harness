@@ -6,30 +6,26 @@ The page, the microphone, speech detection and playback stay with the client; [c
 
 ## API
 
-A browser uses two sealed requests, both made with the Tinfoil SDK's verified `fetch`:
+A client opens the WebSocket at `/v1/voice/realtime` with the subprotocol `tinfoil-noise-v1` and runs a Noise handshake (`Noise_NK_25519_ChaChaPoly_BLAKE2s`, prologue `tinfoil realtime session v1`) against the X25519 key that the enclave's attestation endorses under the id `voice-session`. Every later message is binary and sealed in that channel: a flag byte (`0` more, `1` last) followed by a piece of one JSON event.
 
-- `POST /v1/voice/sessions` with `{"session": {…settings}}` opens a session. The response is an event stream (`text/event-stream`, one JSON event per `data:` line) that stays open for as long as the session lives. Its first event, `session.ready`, carries the `session` value that names the session.
-- `POST /v1/voice/events` with `{"session": "…", "seq": 1, "events": […]}` sends the client's events. `seq` counts a session's requests from 1; a request out of order is refused with HTTP 409 and the `expected` number. A session ends two minutes after its client's last request, so a quiet client sends a request without events.
-
-A client that can pin the enclave's TLS key may use the WebSocket at `/v1/voice/realtime` instead, with one event per message in both directions.
-
-Every request needs `Authorization: Bearer` with a Tinfoil API key or access token. A session uses the credential of its client's latest request.
+The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and nothing else of the session.
 
 [internal/voice/protocol.go](internal/voice/protocol.go) defines the events and the session settings. Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client decides when a turn ends (`turn.end`), reports how much of a reply it has played (`playback`), and runs the tools it declares (`tool.call`, `tool.result`).
+
+## Isolation
+
+The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, every network destination but port 443, new processes, and the means to inspect another process ([internal/confine](internal/confine)).
 
 ## Development
 
 ```sh
 GOWORK=off go test -race ./...
 GOWORK=off go vet ./...
-GOWORK=off go run . -addr 127.0.0.1:8443
+openssl genpkey -algorithm X25519 -out key.pem
+GOWORK=off go run . -addr 127.0.0.1:8443 -key key.pem
 ```
 
-A harness outside an enclave has no shim in front of it: request bodies are not sealed and credentials are checked only by the router.
-
-## Deployment
-
-[tinfoil-config.yml](tinfoil-config.yml) is the measured configuration. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which must attest at boot; `VOICE_MAX_SESSIONS` bounds the sessions served at once (200 by default).
+A harness outside an enclave has no attestation: its client is given the public half of `key.pem` directly.
 
 ## Reporting Vulnerabilities
 
