@@ -2,7 +2,6 @@ package upstream
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -383,9 +382,14 @@ func TestRefusedCredentialIsReported(t *testing.T) {
 	}
 }
 
-// listenerReadAhead is how much audio beyond a frame the stand-in diarization
-// service needs before it answers for the frame, unless it is told otherwise.
-const listenerReadAhead = voice.InputSampleRate / 5
+// The stand-in diarization service labels audio as the model does: a step of
+// frames at a time, once it has the audio of its latency and of the window
+// that reaches past it.
+const (
+	listenerStep    = voice.InputSampleRate * 24 / 100
+	listenerLatency = voice.InputSampleRate * 32 / 100
+	listenerWindow  = voice.InputSampleRate * 125 / 10000
+)
 
 // listener stands in for the diarization service. The value of a frame's
 // first sample names its speaker, and 0 is silence.
@@ -393,10 +397,13 @@ type listener struct {
 	mu          sync.Mutex
 	connections int
 	credentials []string
-	// dropFirst closes the first connection once it has answered for a frame.
+	// received is the audio of the last connection.
+	received []int16
+	// dropFirst closes the first connection when its first audio arrives.
 	dropFirst bool
-	// readAhead replaces listenerReadAhead when set.
-	readAhead int
+	// quietUntil keeps the answers back until this many samples arrived, as a
+	// service does that is slower than the audio.
+	quietUntil int
 }
 
 func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
@@ -412,16 +419,18 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	l.connections++
 	l.credentials = append(l.credentials, r.Header.Get("Authorization"))
+	l.received = nil
 	drop := l.dropFirst && l.connections == 1
-	readAhead := cmp.Or(l.readAhead, listenerReadAhead)
 	l.mu.Unlock()
 	ctx := r.Context()
-	conn.Write(ctx, websocket.MessageText, []byte(`{"type":"`+eventReady+`"}`))
+	ready, _ := json.Marshal(map[string]any{"type": eventReady, "latency": float64(listenerLatency) / voice.InputSampleRate,
+		"step": float64(listenerStep) / voice.InputSampleRate})
+	conn.Write(ctx, websocket.MessageText, ready)
 	var samples []int16
 	answered := 0
 	for {
 		kind, data, err := conn.Read(ctx)
-		if err != nil {
+		if err != nil || drop {
 			return
 		}
 		if kind != websocket.MessageBinary {
@@ -430,22 +439,47 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 		for index := 0; index+1 < len(data); index += 2 {
 			samples = append(samples, int16(binary.LittleEndian.Uint16(data[index:])))
 		}
+		l.mu.Lock()
+		l.received = samples
+		l.mu.Unlock()
+		if len(samples) < l.quietUntil {
+			continue
+		}
 		var rows [][]int
-		for (answered+1)*frameSamples+readAhead <= len(samples) {
-			row := make([]int, 8)
-			if speaker := samples[answered*frameSamples]; speaker > 0 {
-				row[speaker-1] = 100
+		for answered*frameSamples+listenerLatency+listenerWindow <= len(samples) {
+			for range listenerStep / frameSamples {
+				row := make([]int, 8)
+				if speaker := samples[answered*frameSamples]; speaker > 0 {
+					row[speaker-1] = 100
+				}
+				rows = append(rows, row)
+				answered++
 			}
-			rows = append(rows, row)
-			answered++
 		}
 		if len(rows) > 0 {
 			event, _ := json.Marshal(map[string]any{"type": eventActivity, "probabilities": rows})
 			conn.Write(ctx, websocket.MessageText, event)
-			if drop {
-				return
-			}
 		}
+	}
+}
+
+// heardAudio waits until the service has received this many bytes of audio,
+// and returns what it received.
+func (l *listener) heardAudio(t *testing.T, bytes int) []byte {
+	t.Helper()
+	deadline := time.Now().Add(testWait)
+	for {
+		l.mu.Lock()
+		samples := l.received
+		l.mu.Unlock()
+		if 2*len(samples) >= bytes || time.Now().After(deadline) {
+			pcm := make([]byte, 2*len(samples))
+			for index, sample := range samples {
+				binary.LittleEndian.PutUint16(pcm[2*index:], uint16(sample))
+			}
+			return pcm
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -494,6 +528,10 @@ func spoke(voices voice.Voices, hundredths ...int) bool {
 	return true
 }
 
+// quiet is the silence that closes a stretch in the page, a little more than
+// the service holds back.
+var quiet = voiced(0, 35)
+
 func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	service := &listener{}
 	up := listening(t, service)
@@ -504,16 +542,18 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	if empty := heard(t, diarizer.Commit()); empty.Err != nil || len(empty.Seconds) != 0 {
 		t.Fatalf("a commit without audio returned %+v", empty)
 	}
-	diarizer.Append(voiced(1, 60))
 	diarizer.Append(voiced(1, 40))
-	first := diarizer.Commit()
-	diarizer.Append(voiced(2, 50))
-	diarizer.Append(voiced(1, 25))
-	second := diarizer.Commit()
-	if voices := heard(t, first); !spoke(voices, 100) {
+	diarizer.Append(voiced(1, 30))
+	diarizer.Append(quiet)
+	// The service has no more audio than this when it answers, and at this
+	// length it holds back nearly all it may.
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 70) {
 		t.Fatalf("first stretch %+v", voices)
 	}
-	if voices := heard(t, second); !spoke(voices, 25, 50) {
+	diarizer.Append(voiced(2, 50))
+	diarizer.Append(voiced(1, 25))
+	diarizer.Append(quiet)
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 25, 50) {
 		t.Fatalf("second stretch %+v", voices)
 	}
 	if len(service.credentials) != 1 || service.credentials[0] != "" {
@@ -521,18 +561,68 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	}
 }
 
-func TestDiarizerKeepsTheNextStretchOutOfAnAnswer(t *testing.T) {
-	// The service answers so late that one event holds the end of a stretch
-	// and the start of the next.
-	up := listening(t, &listener{readAhead: voice.InputSampleRate / 2})
+func TestDiarizerSendsTheAudioAndNoSilenceOfItsOwn(t *testing.T) {
+	service := &listener{}
+	up := listening(t, service)
 	diarizer := up.Diarize(context.Background(), newStates().report)
 	defer diarizer.Close()
 
-	diarizer.Append(voiced(1, 100))
-	first := diarizer.Commit()
-	diarizer.Append(voiced(2, 80))
-	if voices := heard(t, first); !spoke(voices, 100) {
+	var sent []byte
+	for _, speaker := range []int16{1, 2} {
+		turn := append(voiced(speaker, 60), quiet...)
+		sent = append(sent, turn...)
+		diarizer.Append(turn)
+		heard(t, diarizer.Commit())
+	}
+	if received := service.heardAudio(t, len(sent)); !bytes.Equal(received, sent) {
+		t.Fatalf("the service received %d bytes of audio for %d sent, or other audio", len(received), len(sent))
+	}
+}
+
+func TestDiarizerKeepsStretchesApartInOneAnswer(t *testing.T) {
+	// The service answers so late that one event holds both stretches.
+	first, second := voiced(1, 100), voiced(2, 80)
+	up := listening(t, &listener{quietUntil: (len(first) + len(second) + 2*len(quiet)) / 2})
+	diarizer := up.Diarize(context.Background(), newStates().report)
+	defer diarizer.Close()
+
+	diarizer.Append(first)
+	diarizer.Append(quiet)
+	one := diarizer.Commit()
+	diarizer.Append(second)
+	diarizer.Append(quiet)
+	two := diarizer.Commit()
+	if voices := heard(t, one); !spoke(voices, 100) {
 		t.Fatalf("first stretch %+v", voices)
+	}
+	if voices := heard(t, two); !spoke(voices, 0, 80) {
+		t.Fatalf("second stretch %+v", voices)
+	}
+}
+
+func TestDiarizerLeavesLateFramesOutOfTheNextStretch(t *testing.T) {
+	// The service answers for the end of a stretch once the next has begun.
+	link := &diarizer{sent: 15 * frameSamples, labelled: 5, open: &stretch{from: 10 * frameSamples}}
+	rows := make([][]int, 10)
+	for index := range rows {
+		rows[index] = []int{100}
+	}
+	link.label(rows)
+	if voices := (voice.Voices{Seconds: link.open.seconds}); !spoke(voices, 5) {
+		t.Fatalf("the stretch under way counts %v s for the 0.05 s of it that were answered", link.open.seconds)
+	}
+}
+
+func TestDiarizerKeepsAliveWithTheAudioHeardLast(t *testing.T) {
+	link := &diarizer{step: listenerStep}
+	if link.remember(nil); len(link.recent) != 0 {
+		t.Fatalf("a connection without audio has %d bytes to send again", len(link.recent))
+	}
+	link.remember(voiced(1, 30))
+	link.remember(voiced(2, 20))
+	want := append(voiced(1, 4), voiced(2, 20)...)
+	if !bytes.Equal(link.recent, want) || link.sent != 50*frameSamples {
+		t.Fatalf("kept %d bytes of %d samples sent, want the last step of audio", len(link.recent), link.sent)
 	}
 }
 
@@ -545,13 +635,14 @@ func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
 
 	seen.await(t, StateReady)
 	diarizer.Append(voiced(1, 100))
+	diarizer.Append(quiet)
 	if lost := heard(t, diarizer.Commit()); lost.Err == nil {
 		t.Fatalf("a stretch on a dropped connection returned %+v", lost)
 	}
 	seen.await(t, StateError)
 	seen.await(t, StateReady)
-	diarizer.Append(voiced(2, 30))
-	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 30) {
+	diarizer.Append(append(voiced(2, 60), quiet...))
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 60) {
 		t.Fatalf("after reconnecting: %+v", voices)
 	}
 }
