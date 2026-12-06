@@ -135,7 +135,7 @@ func (s *Session) startReply(text string, turn int) {
 	latest, separator := text, " "
 	var input string
 	if gated {
-		input = gateInput(s.config.Name, s.history, latest)
+		input = gateInput(s.config.Name, s.config.GateContext, s.history, latest)
 	}
 	if s.config.Gate {
 		separator = unansweredSeparator

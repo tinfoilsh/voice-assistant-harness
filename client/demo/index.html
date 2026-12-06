@@ -52,6 +52,9 @@
       <label title="The assistant speaks when the decision model's probability that a turn is meant for it reaches this value.">from probability
         <input type="number" id="num-gate" min="0.05" max="1" step="0.05">
       </label>
+      <label title="How many lines said before a turn the decision model reads with it. The reply model always reads the whole conversation.">reading the last
+        <input type="number" id="num-context" min="0" max="100" step="1"> lines
+      </label>
       <button id="btn-reset">New conversation</button>
     </div>
     <div id="conversation" aria-live="polite"></div>

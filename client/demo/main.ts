@@ -155,9 +155,10 @@ function showSettings(config: Config) {
   $<HTMLInputElement>("chk-gate").checked = config.gate;
   $<HTMLInputElement>("inp-name").value = config.name;
   $<HTMLInputElement>("num-gate").value = String(config.gate_threshold);
+  $<HTMLInputElement>("num-context").value = String(config.gate_context);
   settings = {
     speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort,
-    gate: config.gate, name: config.name, gate_threshold: config.gate_threshold,
+    gate: config.gate, name: config.name, gate_threshold: config.gate_threshold, gate_context: config.gate_context,
   };
 }
 
@@ -492,6 +493,7 @@ $<HTMLSelectElement>("sel-think").onchange = (event) => choose({ reasoning_effor
 $<HTMLInputElement>("chk-gate").onchange = (event) => choose({ gate: (event.target as HTMLInputElement).checked });
 $<HTMLInputElement>("inp-name").onchange = (event) => choose({ name: (event.target as HTMLInputElement).value.trim() });
 $<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: Number((event.target as HTMLInputElement).value) });
+$<HTMLInputElement>("num-context").onchange = (event) => choose({ gate_context: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
 $<HTMLFormElement>("form-text").onsubmit = async (event) => {
   event.preventDefault();

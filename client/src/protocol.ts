@@ -31,11 +31,13 @@ export interface Config {
   /**
    * Answer only the spoken turns meant for the assistant: `gate_model` judges
    * each turn, and the assistant speaks from the probability `gate_threshold`
-   * on. `name` is what people call the assistant.
+   * on. It reads the turn and the `gate_context` lines said before it. `name`
+   * is what people call the assistant.
    */
   gate: boolean;
   gate_model: string;
   gate_threshold: number;
+  gate_context: number;
   name: string;
 }
 

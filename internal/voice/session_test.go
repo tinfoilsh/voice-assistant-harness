@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -554,13 +555,28 @@ func TestGateWithoutAVerdictAnswersOnlyWhenNamed(t *testing.T) {
 	})
 }
 
+func TestGateReadsAsManyEarlierLinesAsItsContext(t *testing.T) {
+	up := &stubUpstream{decide: byName, turns: []stubTurn{{text: "Unheard."}, {text: "Unheard."}, {text: "Unheard."}}}
+	on, lines := true, 1
+	c := newClient(t, up, &ConfigUpdate{Gate: &on, GateContext: &lines})
+	for number, line := range []string{"First line.", "Second line.", "Third line."} {
+		c.say(up, line)
+		c.next(ServerTurnPassed, number+1)
+	}
+	want := fmt.Sprintf(gateHeader, DefaultName) + "\nSecond line.\n" + gateLatest + "Third line."
+	if input := up.decisions[2].Input; input != want {
+		t.Fatalf("the gate read %q, want %q", input, want)
+	}
+}
+
 func TestGateSettingsAreChecked(t *testing.T) {
 	c := newClient(t, &stubUpstream{}, nil)
-	if config := c.next(ServerSessionReady, 1).Config; config.Gate || config.GateModel != DefaultGateModel || config.GateThreshold != DefaultGateThreshold || config.Name != DefaultName {
+	if config := c.next(ServerSessionReady, 1).Config; config.Gate || config.GateModel != DefaultGateModel || config.GateThreshold != DefaultGateThreshold ||
+		config.GateContext != DefaultGateContext || config.Name != DefaultName {
 		t.Fatalf("configuration %+v", config)
 	}
-	zero, name := 0.0, ""
-	for field, update := range map[string]*ConfigUpdate{"gate_threshold": {GateThreshold: &zero}, "name": {Name: &name}} {
+	zero, name, lines := 0.0, "", maxGateContext+1
+	for field, update := range map[string]*ConfigUpdate{"gate_threshold": {GateThreshold: &zero}, "gate_context": {GateContext: &lines}, "name": {Name: &name}} {
 		c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: update})
 		if refused := c.next(ServerError, c.count(ServerError)); refused.Scope != scopeConfig || !strings.Contains(refused.Message, field) {
 			t.Fatalf("refusal of %s: %+v", field, refused)

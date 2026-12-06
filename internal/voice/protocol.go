@@ -95,10 +95,12 @@ type Config struct {
 	Tools []json.RawMessage `json:"tools"`
 	// Gate makes the assistant answer only the spoken turns meant for it:
 	// GateModel judges each turn, and the assistant speaks from the
-	// probability GateThreshold on. Name is what people call the assistant.
+	// probability GateThreshold on. It reads the turn and the GateContext
+	// lines said before it. Name is what people call the assistant.
 	Gate          bool    `json:"gate"`
 	GateModel     string  `json:"gate_model"`
 	GateThreshold float64 `json:"gate_threshold"`
+	GateContext   int     `json:"gate_context"`
 	Name          string  `json:"name"`
 }
 
@@ -115,6 +117,7 @@ type ConfigUpdate struct {
 	Gate            *bool              `json:"gate,omitempty"`
 	GateModel       *string            `json:"gate_model,omitempty"`
 	GateThreshold   *float64           `json:"gate_threshold,omitempty"`
+	GateContext     *int               `json:"gate_context,omitempty"`
 	Name            *string            `json:"name,omitempty"`
 	// Messages replaces the conversation so far, for a client that keeps it.
 	Messages *[]Message `json:"messages,omitempty"`

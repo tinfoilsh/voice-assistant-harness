@@ -11,8 +11,6 @@ import (
 const (
 	// gateWait is how long a reply is held for the gate's verdict.
 	gateWait = 500 * time.Millisecond
-	// gateContext is how many earlier lines the gate reads with a turn.
-	gateContext = 8
 
 	gateHeader   = "A voice assistant named %s is listening to people in a room. Transcript, oldest first:"
 	gateSpeaker  = "%s (assistant): %s"
@@ -39,9 +37,9 @@ const (
 	spokeNamed         = "the assistant was named; "
 )
 
-// gateInput is the conversation as the gate reads it: the last lines that
-// were said, then the turn to judge.
-func gateInput(name string, history []Message, latest string) string {
+// gateInput is the conversation as the gate reads it: the last context lines
+// that were said, then the turn to judge.
+func gateInput(name string, context int, history []Message, latest string) string {
 	var lines []string
 	for _, message := range history {
 		content := deref(message.Content)
@@ -53,7 +51,7 @@ func gateInput(name string, history []Message, latest string) string {
 			lines = append(lines, fmt.Sprintf(gateSpeaker, name, content))
 		}
 	}
-	lines = lines[max(0, len(lines)-gateContext):]
+	lines = lines[max(0, len(lines)-context):]
 	return strings.Join(append(append([]string{fmt.Sprintf(gateHeader, name)}, lines...), gateLatest+latest), "\n")
 }
 

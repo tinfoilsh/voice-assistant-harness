@@ -16,6 +16,7 @@ const (
 	DefaultSpeed           = 1.0
 	DefaultGateModel       = "decision-medium"
 	DefaultGateThreshold   = 0.5
+	DefaultGateContext     = 8
 	DefaultName            = "Juniper"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
@@ -31,6 +32,7 @@ const (
 	maxInstructionsBytes = 256 << 10
 	maxTools             = 64
 	maxMessages          = 4096
+	maxGateContext       = 100
 	// MaxTextRunes bounds a typed turn.
 	MaxTextRunes = 2000
 )
@@ -53,6 +55,7 @@ func DefaultConfig() Config {
 		Tools:           []json.RawMessage{},
 		GateModel:       DefaultGateModel,
 		GateThreshold:   DefaultGateThreshold,
+		GateContext:     DefaultGateContext,
 		Name:            DefaultName,
 	}
 }
@@ -109,6 +112,12 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 			return c, fmt.Errorf("gate_threshold must be above 0 and at most 1")
 		}
 		c.GateThreshold = *u.GateThreshold
+	}
+	if u.GateContext != nil {
+		if *u.GateContext < 0 || *u.GateContext > maxGateContext {
+			return c, fmt.Errorf("gate_context must be from 0 to %d lines", maxGateContext)
+		}
+		c.GateContext = *u.GateContext
 	}
 	if u.Tools != nil {
 		if len(*u.Tools) > maxTools {
