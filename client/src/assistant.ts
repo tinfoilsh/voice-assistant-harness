@@ -108,8 +108,12 @@ export class VoiceAssistant {
     return assistant;
   }
 
-  /** Prepares playback; a browser may refuse until the page was clicked. */
-  async unlockAudio(): Promise<boolean> {
+  /**
+   * Prepares playback and asks the browser to start it. A browser grants that
+   * only once the page was clicked, so call this again from a click; a reply
+   * that arrives before is not played.
+   */
+  async unlockAudio(): Promise<void> {
     this.player ??= await Player.create(
       {
         onStarted: (reply, played) => this.onPlayback(reply, played, { started: true }),
@@ -118,8 +122,8 @@ export class VoiceAssistant {
       },
       this.options.prebufferMs,
     );
-    await this.player.context.resume().catch(() => {});
-    return this.player.running;
+    // Not awaited: the browser leaves the request pending until the page was clicked.
+    void this.player.context.resume().catch(() => {});
   }
 
   get microphone(): MediaStreamTrack | undefined {
