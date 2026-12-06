@@ -22,7 +22,7 @@ export interface Tool {
 /** What the assistant is doing, for a page to show. */
 export type Activity = "idle" | "listening" | "hearing" | "thinking" | "speaking";
 
-export interface AssistantOptions extends Pick<ConnectionOptions, "baseURL" | "fetch" | "credential"> {
+export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serverKey" | "credential" | "connect"> {
   /** Settings the session opens with; `messages` restores an earlier conversation. */
   session?: ConfigUpdate;
   tools?: Tool[];
@@ -87,9 +87,10 @@ export class VoiceAssistant {
     const session: ConfigUpdate = { ...options.session };
     if (options.tools?.length) session.tools = options.tools.map((tool) => tool.definition);
     this.connection = new VoiceConnection({
-      baseURL: options.baseURL,
-      fetch: options.fetch,
+      url: options.url,
+      serverKey: options.serverKey,
       credential: options.credential,
+      connect: options.connect,
       session,
       onEvent: (event) => this.onEvent(event),
       onClose: (error) => {

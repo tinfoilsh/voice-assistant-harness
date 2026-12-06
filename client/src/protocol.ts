@@ -34,7 +34,7 @@ export interface Config {
 export type ConfigUpdate = Partial<Config> & { messages?: Message[] };
 
 export type ClientEvent =
-  | { type: "session.update"; session: ConfigUpdate }
+  | { type: "session.update"; session?: ConfigUpdate; credential?: string }
   | { type: "audio"; audio: string }
   | { type: "segment.end"; discard?: boolean }
   | { type: "turn.end" }
@@ -62,7 +62,7 @@ export interface Summary {
 }
 
 export type ServerEvent =
-  | { type: "session.ready"; session: string; config: Config }
+  | { type: "session.ready"; config: Config }
   | { type: "session.updated"; config: Config }
   | { type: "recognizer"; state: "connecting" | "ready" | "error"; message?: string }
   | { type: "transcript.partial"; turn: number; text: string }

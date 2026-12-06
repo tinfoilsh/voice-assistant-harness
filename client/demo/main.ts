@@ -1,4 +1,4 @@
-import { OUTPUT_SAMPLE_RATE, VoiceAssistant, type Activity, type AssistantOptions, type ConfigUpdate, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
+import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type ConfigUpdate, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
@@ -294,23 +294,37 @@ function finish(reply: ReplyView, done: Summary) {
   if (star) row.title = "* measured from the reply's start, not from the end of speech (typed turn)";
 }
 
-/** How the page reaches the harness: sealed to a deployed enclave, or through the development server. */
-async function transport(): Promise<Pick<AssistantOptions, "baseURL" | "fetch" | "credential">> {
+declare const __VOICE_DEV_KEY__: string;
+
+/**
+ * How the page reaches the harness. The page's development server relays the
+ * connection and adds its own API key to the request; it sees sealed messages
+ * only. A built page connects to the enclave directly with the visitor's key.
+ */
+async function transport(): Promise<Pick<AssistantOptions, "url" | "serverKey" | "credential">> {
   const host = import.meta.env.VITE_VOICE_ENCLAVE as string | undefined;
+  const relay = `${location.origin.replace(/^http/, "ws")}/v1/voice/realtime`;
   if (!host) {
-    $("where").textContent = "development: a harness on this machine, reached through the page's server";
-    return { baseURL: location.origin };
+    $("where").textContent = "development: an unattested harness on this machine";
+    return { url: relay, serverKey: sessionKey(__VOICE_DEV_KEY__) };
   }
   const { EnclaveHTTPClient } = await import("tinfoil");
-  const enclave = await EnclaveHTTPClient.create(host, { kind: "repoPin", repo: import.meta.env.VITE_VOICE_REPO as string });
+  const config = import.meta.env.VITE_VOICE_CONFIG as string | undefined;
+  const trust = config
+    ? ({ kind: "embeddedConfig", bytes: new TextEncoder().encode(config) } as const)
+    : ({ kind: "repoPin", repo: import.meta.env.VITE_VOICE_REPO as string } as const);
+  const enclave = await EnclaveHTTPClient.create(host, trust);
+  const report = await enclave.ensureVerified();
+  const serverKey = sessionKey(report.verifiedFacts?.cryptoMaterialData(SESSION_KEY_ID, SESSION_KEY_FORMAT));
   $("where").textContent = `verified enclave ${host}`;
-  const key = sessionKey();
-  return { baseURL: enclave.baseURL, fetch: enclave.fetch as typeof fetch, credential: () => key };
+  if (import.meta.env.DEV) return { url: relay, serverKey };
+  const key = visitorKey();
+  return { url: `wss://${host}/v1/voice/realtime`, serverKey, credential: () => key };
 }
 
 let typedKey: string | undefined;
 /** Asks once for the visitor's own Tinfoil API key and keeps it in this page's memory. */
-function sessionKey(): string | undefined {
+function visitorKey(): string | undefined {
   typedKey ??= window.prompt("Your Tinfoil API key (kept in this page's memory only)") ?? undefined;
   return typedKey;
 }

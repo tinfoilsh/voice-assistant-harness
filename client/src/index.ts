@@ -1,5 +1,5 @@
 export { VoiceAssistant, type Activity, type AssistantOptions, type Tool } from "./assistant.js";
-export { VoiceConnection, type ConnectionOptions } from "./connection.js";
+export { VoiceConnection, sessionKey, SESSION_KEY_FORMAT, SESSION_KEY_ID, type ConnectionOptions, type Socket } from "./connection.js";
 export { Capture, type CaptureHandlers } from "./capture.js";
 export { Player, type PlayerHandlers } from "./player.js";
 export { SpeechDetector, type DetectorOptions } from "./vad.js";

@@ -1,144 +1,195 @@
+import { generateKeypair, Handshake, type Transport } from "@tinfoilsh/noise";
 import { describe, expect, it } from "vitest";
 
-import { VoiceConnection } from "../src/connection.js";
+import { sessionKey, VoiceConnection, type Socket } from "../src/connection.js";
 import type { ServerEvent } from "../src/protocol.js";
 
-interface Sent {
-  path: string;
-  authorization: string | null;
-  body: { session?: unknown; seq?: number; events?: { type: string }[] };
-}
+const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
+const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
+const FRAME_BYTES = 65518;
+const READY = { type: "session.ready", config: { speed: 1 } };
 
-/** Stands in for the harness: one event stream and a script of answers to event requests. */
-class Harness {
-  sent: Sent[] = [];
-  answers: (() => Response | Promise<Response>)[] = [];
-  private stream!: ReadableStreamDefaultController<Uint8Array>;
-  readonly body = new ReadableStream<Uint8Array>({ start: (controller) => void (this.stream = controller) });
+type Received = { type: string; credential?: string; session?: unknown; audio?: string };
 
-  fetch: typeof fetch = async (input, init) => {
-    const path = new URL(String(input)).pathname;
-    const headers = new Headers(init?.headers);
-    this.sent.push({ path, authorization: headers.get("Authorization"), body: JSON.parse(String(init?.body)) });
-    if (path === "/v1/voice/sessions") return new Response(this.body, { headers: { "Content-Type": "text/event-stream" } });
-    const answer = this.answers.shift();
-    return answer ? answer() : new Response(null, { status: 204 });
+/** Stands in for the enclave: the answering end of the channel over a socket in memory. */
+class Enclave {
+  readonly key = generateKeypair();
+  readonly received: Received[] = [];
+  /** Sealed messages as they crossed the network. */
+  readonly wire: Uint8Array[] = [];
+  protocol = "";
+  private transport: Transport | undefined;
+  private parts: Uint8Array[] = [];
+  private client!: Socket;
+
+  connect = (_url: string, protocol: string): Socket => {
+    this.protocol = protocol;
+    const socket: Socket = {
+      binaryType: "",
+      readyState: 1,
+      bufferedAmount: 0,
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      send: (data) => queueMicrotask(() => this.take(data)),
+      close: () => {
+        (socket as { readyState: number }).readyState = 3;
+      },
+    };
+    this.client = socket;
+    queueMicrotask(() => socket.onopen?.({}));
+    return socket;
   };
 
-  /** Writes text to the event stream, split wherever the test likes. */
-  write(text: string): void {
-    this.stream.enqueue(new TextEncoder().encode(text));
+  private deliver(message: Uint8Array): void {
+    this.client.onmessage?.({ data: message.buffer });
   }
 
-  emit(event: object): void {
-    this.write(`data: ${JSON.stringify(event)}\n\n`);
+  private take(message: Uint8Array): void {
+    this.wire.push(message);
+    if (!this.transport) {
+      const handshake = Handshake.responder({ protocol: PROTOCOL, prologue: PROLOGUE, staticPrivateKey: this.key.privateKey });
+      try {
+        handshake.readMessage(message);
+      } catch {
+        this.close("the Noise handshake failed");
+        return;
+      }
+      this.deliver(handshake.writeMessage());
+      this.transport = handshake.intoTransport();
+      return;
+    }
+    const frame = this.transport.readMessage(message);
+    this.parts.push(frame.subarray(1));
+    if (frame[0] !== 1) return;
+    const text = this.parts.map((part) => new TextDecoder().decode(part)).join("");
+    this.parts = [];
+    this.received.push(JSON.parse(text) as Received);
   }
 
-  requests(): Sent[] {
-    return this.sent.filter((sent) => sent.path === "/v1/voice/events");
+  /** Sends an event in pieces of at most `size` bytes. */
+  emit(event: object, size = FRAME_BYTES): void {
+    const data = new TextEncoder().encode(JSON.stringify(event));
+    for (let at = 0; ; at += size) {
+      const last = at + size >= data.length;
+      const frame = new Uint8Array([last ? 1 : 0, ...data.subarray(at, at + size)]);
+      this.deliver(this.transport!.writeMessage(frame));
+      if (last) return;
+    }
+  }
+
+  raw(message: Uint8Array): void {
+    this.deliver(message);
+  }
+
+  close(reason: string): void {
+    this.client.onclose?.({ reason });
   }
 }
 
-const READY = { type: "session.ready", session: "name-of-the-session", config: { speed: 1 } };
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function open(harness: Harness, token = "token-1") {
+async function open(enclave: Enclave, credential: () => string | undefined = () => "token-1", serverKey = enclave.key.publicKey) {
   const events: ServerEvent[] = [];
   const closed: (Error | undefined)[] = [];
   const connection = new VoiceConnection({
-    baseURL: "https://voice.example",
-    fetch: harness.fetch,
-    credential: () => token,
+    url: "wss://voice.example/v1/voice/realtime",
+    serverKey,
+    credential,
     session: { speed: 1.2 },
     onEvent: (event) => events.push(event),
     onClose: (error) => closed.push(error),
+    connect: enclave.connect,
   });
-  harness.emit(READY);
-  await connection.open();
-  return { connection, events, closed };
+  const opening = connection.open();
+  // The enclave answers once it has the first event.
+  void (async () => {
+    while (enclave.received.length === 0) await settle();
+    enclave.emit(READY);
+  })();
+  const config = await opening;
+  return { connection, events, closed, config };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-
 describe("VoiceConnection", () => {
-  it("opens a session with the caller's settings and credential", async () => {
-    const harness = new Harness();
-    const { events } = await open(harness);
-    expect(harness.sent[0]).toEqual({ path: "/v1/voice/sessions", authorization: "Bearer token-1", body: { session: { speed: 1.2 } } });
-    expect(events.map((event) => event.type)).toEqual(["session.ready"]);
+  it("opens a sealed channel and sends the credential inside it", async () => {
+    const enclave = new Enclave();
+    const { events, config } = await open(enclave);
+    expect(enclave.protocol).toBe("tinfoil-noise-v1");
+    expect(config).toEqual(READY.config);
+    expect(events).toEqual([READY]);
+    expect(enclave.received).toEqual([{ type: "session.update", credential: "token-1", session: { speed: 1.2 } }]);
+    // Nothing of it is readable on the network.
+    const seen = enclave.wire.map((message) => new TextDecoder().decode(message)).join("");
+    expect(seen).not.toContain("token-1");
+    expect(seen).not.toContain("session.update");
   });
 
-  it("reads events that arrive split across chunks, and skips keep-alives", async () => {
-    const harness = new Harness();
-    const { events } = await open(harness);
-    harness.write(': keep-alive\n\ndata: {"type":"notice","mess');
-    harness.write('age":"héllo"}\n\ndata: {"type":"turn.dropped","turn":1,"reason":"x"}\n\n');
+  it("carries events of any size in both directions and in order", async () => {
+    const enclave = new Enclave();
+    const { connection, events } = await open(enclave);
+    const audio = "A".repeat(3 * FRAME_BYTES + 5);
+    connection.send({ type: "audio", audio }, { type: "turn.end" });
     await settle();
-    expect(events.slice(1)).toEqual([
-      { type: "notice", message: "héllo" },
-      { type: "turn.dropped", turn: 1, reason: "x" },
-    ]);
+    expect(enclave.received.slice(1)).toEqual([{ type: "audio", audio }, { type: "turn.end" }]);
+
+    enclave.emit({ type: "audio", response: "r1", audio, first_sample: 0 }, 1000);
+    enclave.emit({ type: "notice", message: "after" });
+    expect(events.slice(1).map((event) => event.type)).toEqual(["audio", "notice"]);
+    expect((events[1] as { audio: string }).audio).toBe(audio);
   });
 
-  it("sends events in order, one numbered request at a time", async () => {
-    const harness = new Harness();
-    const { connection } = await open(harness);
-    let release!: () => void;
-    harness.answers.push(() => new Promise((resolve) => (release = () => resolve(new Response(null, { status: 204 })))));
-    connection.send({ type: "audio", audio: "AAAA" });
-    await settle();
-    connection.send({ type: "audio", audio: "BBBB" });
-    connection.send({ type: "turn.end" });
-    await settle();
-    expect(harness.requests()).toHaveLength(1);
-    release();
-    await settle();
-    const requests = harness.requests();
-    expect(requests.map((request) => request.body.seq)).toEqual([1, 2]);
-    expect(requests[1]?.body.session).toBe("name-of-the-session");
-    expect(requests[1]?.body.events?.map((event) => event.type)).toEqual(["audio", "turn.end"]);
+  it("refuses an enclave that does not hold the attested key", async () => {
+    const enclave = new Enclave();
+    await expect(open(enclave, () => "token-1", generateKeypair().publicKey)).rejects.toThrow("the Noise handshake failed");
+    expect(enclave.received).toEqual([]);
   });
 
-  it("sends a request again when the network failed, and accepts that the first one arrived", async () => {
-    const harness = new Harness();
-    const { connection, closed } = await open(harness);
-    harness.answers.push(
-      () => Promise.reject(new TypeError("network")),
-      () => Response.json({ error: "seq is out of order", expected: 2 }, { status: 409 }),
-    );
-    connection.send({ type: "turn.end" });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    connection.send({ type: "text", text: "next" });
-    await settle();
-    expect(harness.requests().map((request) => request.body.seq)).toEqual([1, 1, 2]);
-    expect(closed).toEqual([]);
+  it("reports a session the harness refused to start", async () => {
+    const enclave = new Enclave();
+    const connection = new VoiceConnection({
+      url: "wss://voice.example/v1/voice/realtime",
+      serverKey: enclave.key.publicKey,
+      onEvent: () => {},
+      onClose: () => {},
+      connect: enclave.connect,
+    });
+    const opening = connection.open();
+    while (enclave.received.length === 0) await settle();
+    expect(enclave.received[0]).toEqual({ type: "session.update", session: {} });
+    enclave.emit({ type: "error", scope: "session", message: "the first event must carry a credential" });
+    await expect(opening).rejects.toThrow("the first event must carry a credential");
   });
 
-  it("ends when the harness no longer knows the session", async () => {
-    const harness = new Harness();
-    const { connection, closed } = await open(harness);
-    harness.answers.push(() => Response.json({ error: "no such session" }, { status: 404 }));
-    connection.send({ type: "turn.end" });
+  it("ends when the harness closes the session or a message was tampered with", async () => {
+    const first = new Enclave();
+    const refused = await open(first);
+    first.emit({ type: "error", scope: "session", message: "the model services refused the credential" });
+    expect(refused.closed.map((error) => error?.message)).toEqual(["the model services refused the credential"]);
+    refused.connection.send({ type: "turn.end" });
     await settle();
-    expect(closed).toHaveLength(1);
-    expect(closed[0]?.message).toContain("no such session");
-    connection.send({ type: "turn.end" });
-    await settle();
-    expect(harness.requests()).toHaveLength(1);
+    expect(first.received).toHaveLength(1);
+
+    const second = new Enclave();
+    const tampered = await open(second);
+    second.raw(new Uint8Array(40).fill(7));
+    expect(tampered.closed).toHaveLength(1);
+    expect(tampered.closed[0]).toBeInstanceOf(Error);
+
+    const third = new Enclave();
+    const dropped = await open(third);
+    third.close("");
+    expect(dropped.closed.map((error) => error?.message)).toEqual(["the connection to the harness closed"]);
+    dropped.connection.close();
+    expect(dropped.closed).toHaveLength(1);
   });
 
-  it("ends with the reason the harness gives for closing the session", async () => {
-    const harness = new Harness();
-    const { closed } = await open(harness);
-    harness.emit({ type: "error", scope: "session", message: "no request from the client in time" });
-    await settle();
-    expect(closed[0]?.message).toBe("no request from the client in time");
-  });
-
-  it("reports nothing when the page closes the session", async () => {
-    const harness = new Harness();
-    const { connection, closed } = await open(harness);
-    connection.close();
-    await settle();
-    expect(closed).toEqual([undefined]);
+  it("reads the session key an attestation endorses", () => {
+    const key = generateKeypair().publicKey;
+    const hex = Array.from(key, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    expect(sessionKey(`302a300506032b656e032100${hex}`)).toEqual(new Uint8Array(key));
+    expect(() => sessionKey(undefined)).toThrow();
+    expect(() => sessionKey(hex)).toThrow();
+    expect(() => sessionKey(`302a300506032b6570032100${hex}`)).toThrow();
   });
 });

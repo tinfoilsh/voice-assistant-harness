@@ -1,190 +1,237 @@
+import { Handshake, type Transport } from "@tinfoilsh/noise";
 import type { ClientEvent, Config, ConfigUpdate, ServerEvent } from "./protocol.js";
 
-const SESSIONS_PATH = "/v1/voice/sessions";
-const EVENTS_PATH = "/v1/voice/events";
-/** A quiet client sends a request this often, well inside the harness's idle limit. */
-const PING_MS = 30_000;
-const SEND_ATTEMPTS = 3;
-const RETRY_MS = 250;
+const SUBPROTOCOL = "tinfoil-noise-v1";
+const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
+const PROLOGUE = "tinfoil realtime session v1";
+/** A frame is a flag byte, then a piece of one event filling the rest of a Noise message. */
+const FRAME_BYTES = 65518;
+const FRAME_MORE = 0;
+const FRAME_LAST = 1;
+/** An X25519 public key in the form an attestation endorses it: this prefix, then the key. */
+const SPKI_PREFIX = "302a300506032b656e032100";
+const KEY_BYTES = 32;
+/** How often the credential is read again, to pass on one that was refreshed. */
+const CREDENTIAL_CHECK_MS = 30_000;
+/** Events held for a network that stopped taking them, before the session is given up. */
+const MAX_BUFFERED_BYTES = 4 << 20;
+
+/** The id and format of the session key in the enclave's verified attestation. */
+export const SESSION_KEY_ID = "voice-session";
+export const SESSION_KEY_FORMAT = "https://tinfoil.sh/key/spki/v1";
+
+/**
+ * The enclave's session key from its verified attestation: pass
+ * `verifiedFacts.cryptoMaterialData(SESSION_KEY_ID, SESSION_KEY_FORMAT)`.
+ */
+export function sessionKey(spki: string | undefined): Uint8Array {
+  const hex = spki?.toLowerCase() ?? "";
+  if (!hex.startsWith(SPKI_PREFIX) || !/^[0-9a-f]+$/.test(hex) || hex.length !== SPKI_PREFIX.length + 2 * KEY_BYTES) {
+    throw new Error("the attestation endorses no X25519 session key");
+  }
+  const key = new Uint8Array(KEY_BYTES);
+  for (let index = 0; index < KEY_BYTES; index++) {
+    key[index] = Number.parseInt(hex.substr(SPKI_PREFIX.length + 2 * index, 2), 16);
+  }
+  return key;
+}
+
+/** The part of a WebSocket that a connection uses. */
+export interface Socket {
+  binaryType: string;
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { reason?: string }) => void) | null;
+  send(data: Uint8Array): void;
+  close(): void;
+}
 
 export interface ConnectionOptions {
-  /** Origin of the harness, or of a relay in front of it. */
-  baseURL: string;
   /**
-   * Sends the requests. Pass the Tinfoil SDK's verified `fetch` so that bodies
-   * are sealed to the attested enclave; the default is the page's own fetch.
+   * WebSocket URL of the harness's session endpoint, or of a relay in front
+   * of it. Whatever carries the connection sees sealed messages only.
    */
-  fetch?: typeof fetch;
+  url: string;
+  /** The enclave's session key, which only a verified attestation may supply: see `sessionKey`. */
+  serverKey: Uint8Array;
   /**
-   * The caller's Tinfoil API key or access token, read for every request so
-   * that a refreshed token is picked up. Leave out when a relay adds it.
+   * The caller's Tinfoil API key or access token. It travels inside the
+   * sealed channel and is read again from time to time, so that a refreshed
+   * token is passed on. Leave out when a relay adds its own to the request.
    */
   credential?: () => string | undefined | Promise<string | undefined>;
   session?: ConfigUpdate;
   onEvent: (event: ServerEvent) => void;
   /** Called once when the session ends; `error` is set unless the client closed it. */
   onClose: (error?: Error) => void;
+  /** Opens the socket; the default is the page's WebSocket. */
+  connect?: (url: string, protocol: string) => Socket;
 }
 
-/** One session with the harness: an event stream in, ordered requests out. */
+const OPEN = 1;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** One session with the harness: a channel sealed to the enclave's attested key. */
 export class VoiceConnection {
   private readonly options: ConnectionOptions;
-  private readonly fetch: typeof fetch;
-  private readonly abort = new AbortController();
-  private name = "";
-  private seq = 0;
-  private outbox: ClientEvent[] = [];
-  private sending = false;
+  private socket: Socket | undefined;
+  private transport: Transport | undefined;
+  private parts: Uint8Array[] = [];
+  /** Messages that arrived while the session was opening. */
+  private inbox: Uint8Array[] = [];
+  private ready = false;
   private closed = false;
-  private lastSent = 0;
-  private ping: ReturnType<typeof setInterval> | undefined;
+  /** Why the session could not open. */
+  private failure: Error | undefined;
+  private wake: (() => void) | undefined;
+  private credential: string | undefined;
+  private refresh: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: ConnectionOptions) {
     this.options = options;
-    this.fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
   /** Opens the session and resolves with its settings once the harness is ready. */
   async open(): Promise<Config> {
-    const response = await this.post(SESSIONS_PATH, { session: this.options.session ?? {} });
-    if (!response.ok || !response.body) {
-      throw new Error(`the harness refused the session: HTTP ${response.status} ${await describe(response)}`);
+    const connect = this.options.connect ?? ((url, protocol) => new WebSocket(url, protocol) as unknown as Socket);
+    const socket = connect(this.options.url, SUBPROTOCOL);
+    this.socket = socket;
+    socket.binaryType = "arraybuffer";
+    let opened = false;
+    socket.onopen = () => {
+      opened = true;
+      this.wake?.();
+    };
+    socket.onmessage = ({ data }) => this.receive(new Uint8Array(data as ArrayBuffer));
+    socket.onclose = ({ reason }) => this.end(new Error(reason || "the connection to the harness closed"));
+    try {
+      await this.until(() => opened || undefined);
+      const handshake = Handshake.initiator({
+        protocol: PROTOCOL,
+        prologue: encoder.encode(PROLOGUE),
+        remoteStaticPublicKey: this.options.serverKey,
+      });
+      socket.send(handshake.writeMessage());
+      handshake.readMessage(await this.until(() => this.inbox.shift()));
+      this.transport = handshake.intoTransport();
+
+      this.credential = await this.options.credential?.();
+      this.write({ type: "session.update", credential: this.credential, session: this.options.session ?? {} });
+      let first: ServerEvent | undefined;
+      while (!first) first = this.unseal(await this.until(() => this.inbox.shift()));
+      if (first.type !== "session.ready") {
+        throw new Error(first.type === "error" ? first.message : "the harness did not start the session");
+      }
+      this.ready = true;
+      this.refresh = setInterval(() => void this.passCredential(), CREDENTIAL_CHECK_MS);
+      this.options.onEvent(first);
+      for (const early of this.inbox.splice(0)) this.receive(early);
+      return first.config;
+    } catch (error) {
+      this.closed = true;
+      socket.close();
+      throw error;
     }
-    const events = readEvents(response.body);
-    const first = await events.next();
-    if (first.done || first.value.type !== "session.ready") {
-      this.abort.abort();
-      throw new Error("the harness did not start the session");
-    }
-    this.name = first.value.session;
-    this.lastSent = Date.now();
-    this.ping = setInterval(() => {
-      if (Date.now() - this.lastSent >= PING_MS) void this.flush(true);
-    }, PING_MS / 3);
-    this.options.onEvent(first.value);
-    void this.read(events);
-    return first.value.config;
   }
 
-  /** Queues events; they reach the harness in the order they were sent. */
+  /** Sends events; they reach the harness in the order they were sent. */
   send(...events: ClientEvent[]): void {
-    if (this.closed) return;
-    this.outbox.push(...events);
-    void this.flush(false);
+    if (this.closed || !this.ready) return;
+    try {
+      for (const event of events) this.write(event);
+    } catch (error) {
+      this.end(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   close(): void {
     this.end();
   }
 
+  /** Waits until check returns a value or the session fails to open. */
+  private async until<T>(check: () => T | undefined): Promise<T> {
+    for (;;) {
+      if (this.failure) throw this.failure;
+      const value = check();
+      if (value !== undefined) return value;
+      await new Promise<void>((resolve) => (this.wake = resolve));
+    }
+  }
+
   private end(error?: Error): void {
     if (this.closed) return;
+    if (!this.ready) {
+      this.failure = error ?? new Error("the session was closed while it opened");
+      this.wake?.();
+      return;
+    }
     this.closed = true;
-    clearInterval(this.ping);
-    this.abort.abort();
+    clearInterval(this.refresh);
+    this.socket?.close();
     this.options.onClose(error);
   }
 
-  private async read(events: AsyncGenerator<ServerEvent>): Promise<void> {
+  /** Seals one event into as many messages as it needs. */
+  private write(event: ClientEvent): void {
+    const socket = this.socket;
+    if (!socket || !this.transport || socket.readyState !== OPEN) throw new Error("the connection to the harness closed");
+    if (socket.bufferedAmount > MAX_BUFFERED_BYTES) throw new Error("the network stopped taking the session's events");
+    const data = encoder.encode(JSON.stringify(event));
+    for (let at = 0; ; at += FRAME_BYTES) {
+      const last = at + FRAME_BYTES >= data.length;
+      const frame = new Uint8Array(1 + Math.min(FRAME_BYTES, data.length - at));
+      frame[0] = last ? FRAME_LAST : FRAME_MORE;
+      frame.set(data.subarray(at, at + FRAME_BYTES), 1);
+      socket.send(this.transport.writeMessage(frame));
+      if (last) return;
+    }
+  }
+
+  private receive(message: Uint8Array): void {
+    if (this.closed) return;
+    if (!this.ready) {
+      this.inbox.push(message);
+      this.wake?.();
+      return;
+    }
+    let event: ServerEvent | undefined;
     try {
-      for await (const event of events) {
-        if (this.closed) return;
-        this.options.onEvent(event);
-        if (event.type === "error" && event.scope === "session") {
-          this.end(new Error(event.message));
-          return;
-        }
-      }
-      this.end(new Error("the event stream ended"));
+      event = this.unseal(message);
     } catch (error) {
       this.end(error instanceof Error ? error : new Error(String(error)));
+      return;
     }
+    if (!event) return;
+    this.options.onEvent(event);
+    if (event.type === "error" && event.scope === "session") this.end(new Error(event.message));
   }
 
-  private async flush(ping: boolean): Promise<void> {
-    if (this.sending || this.closed || !this.name) return;
-    this.sending = true;
-    try {
-      while (!this.closed && (this.outbox.length > 0 || ping)) {
-        ping = false;
-        const events = this.outbox;
-        this.outbox = [];
-        await this.deliver(this.seq + 1, events);
-        this.seq++;
-        this.lastSent = Date.now();
-      }
-    } catch (error) {
-      this.end(error instanceof Error ? error : new Error(String(error)));
-    } finally {
-      this.sending = false;
+  /** Opens one sealed message and returns the event it completes, if any. */
+  private unseal(message: Uint8Array): ServerEvent | undefined {
+    if (!this.transport) throw new Error("the harness spoke before the channel was open");
+    const frame = this.transport.readMessage(message);
+    if (frame.length === 0 || (frame[0] !== FRAME_LAST && frame[0] !== FRAME_MORE)) {
+      throw new Error("the harness sent a malformed message");
     }
+    this.parts.push(frame.subarray(1));
+    if (frame[0] !== FRAME_LAST) return undefined;
+    const whole = new Uint8Array(this.parts.reduce((total, part) => total + part.length, 0));
+    let at = 0;
+    for (const part of this.parts) {
+      whole.set(part, at);
+      at += part.length;
+    }
+    this.parts = [];
+    return JSON.parse(decoder.decode(whole)) as ServerEvent;
   }
 
-  /** Sends one numbered request, again if the network failed before an answer. */
-  private async deliver(seq: number, events: ClientEvent[]): Promise<void> {
-    for (let attempt = 1; ; attempt++) {
-      let response: Response;
-      try {
-        response = await this.post(EVENTS_PATH, { session: this.name, seq, events });
-      } catch (error) {
-        if (this.closed || attempt >= SEND_ATTEMPTS) throw error;
-        await new Promise((resolve) => setTimeout(resolve, RETRY_MS * attempt));
-        continue;
-      }
-      if (response.ok) return;
-      if (response.status === 409) {
-        // The harness applied an earlier attempt whose answer was lost.
-        const refused = (await response.json().catch(() => ({}))) as { expected?: number };
-        if (refused.expected === seq + 1) return;
-      }
-      throw new Error(`the harness refused the client's events: HTTP ${response.status} ${await describe(response)}`);
-    }
-  }
-
-  private async post(path: string, body: unknown): Promise<Response> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+  private async passCredential(): Promise<void> {
     const credential = await this.options.credential?.();
-    if (credential) headers.Authorization = `Bearer ${credential}`;
-    return this.fetch(new URL(path, this.options.baseURL).href, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: this.abort.signal,
-    });
-  }
-}
-
-async function describe(response: Response): Promise<string> {
-  if (response.bodyUsed) return "";
-  const text = await response.text().catch(() => "");
-  try {
-    return String((JSON.parse(text) as { error?: unknown }).error ?? text);
-  } catch {
-    return text.slice(0, 300);
-  }
-}
-
-/** Parses a `text/event-stream` body into the harness's events. */
-export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ServerEvent> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let pending = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      pending += decoder.decode(value, { stream: true });
-      for (;;) {
-        const end = pending.indexOf("\n\n");
-        if (end < 0) break;
-        const block = pending.slice(0, end);
-        pending = pending.slice(end + 2);
-        for (const line of block.split("\n")) {
-          if (line.startsWith("data: ")) yield JSON.parse(line.slice(6)) as ServerEvent;
-        }
-      }
-    }
-  } finally {
-    reader.cancel().catch(() => {});
+    if (!credential || credential === this.credential) return;
+    this.credential = credential;
+    this.send({ type: "session.update", credential });
   }
 }
