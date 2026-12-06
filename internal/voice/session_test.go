@@ -222,6 +222,17 @@ func (c *client) history() []string {
 	return content(c.next(ServerHistory, c.count(ServerHistory)).Messages)
 }
 
+func TestSessionOpensWithReady(t *testing.T) {
+	c := newClient(t, &stubUpstream{}, nil)
+	c.next(ServerRecognizer, 1)
+	c.mu.Lock()
+	first := c.events[0].Type
+	c.mu.Unlock()
+	if first != ServerSessionReady {
+		t.Fatalf("the session opened with %q, want %q", first, ServerSessionReady)
+	}
+}
+
 func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "It is sunny today. Bring a hat."}}}
 	c := newClient(t, up, nil)

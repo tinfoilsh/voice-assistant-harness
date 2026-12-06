@@ -92,8 +92,8 @@ func (s *Session) Start(initial *ConfigUpdate) error {
 		s.history = slices.Clone(*initial.Messages)
 	}
 	s.config = config
-	s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
 	s.emit(ServerEvent{Type: ServerSessionReady, Config: &config})
+	s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
 	return nil
 }
 
