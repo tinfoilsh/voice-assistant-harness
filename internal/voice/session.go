@@ -49,6 +49,9 @@ type Session struct {
 	owners  []*turn
 	reply   *reply
 	replies int
+	// leveled is the voice whose last sentence ended at the gain levelDB.
+	leveled string
+	levelDB float64
 }
 
 // turn is what a caller says before the assistant answers.

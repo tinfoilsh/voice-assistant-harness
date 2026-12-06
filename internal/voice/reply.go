@@ -366,8 +366,16 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	if err := s.waitForPlayback(r); err != nil {
 		return err
 	}
+	// The reply's first sentence is not held back for its level: it starts
+	// from the gain the voice's last sentence ended with.
+	voiceName := r.config.SpeechModel + "/" + r.config.Voice
 	s.mu.Lock()
 	r.markLocked("speech_first_request")
+	gainDB := 0.0
+	if s.leveled == voiceName {
+		gainDB = s.levelDB
+	}
+	leveler := speech.NewLeveler(OutputSampleRate, len(r.speech) > 0, gainDB)
 	s.mu.Unlock()
 	timing := SpeechTiming{Characters: utf8.RuneCountInString(text), RequestMS: r.sinceBegan()}
 	requested := time.Now()
@@ -377,20 +385,29 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	if r.config.Speed != DefaultSpeed {
 		stretcher = speech.NewStretcher(r.config.Speed, OutputSampleRate)
 	}
+	send := func(pcm []byte) {
+		if stretcher != nil {
+			pcm = stretcher.Feed(pcm)
+		}
+		s.sendAudio(r, chunk, pcm)
+	}
 	err := s.up.Speak(r.ctx, SpeechRequest{Model: r.config.SpeechModel, Voice: r.config.Voice, Text: text}, func(pcm []byte) {
 		if timing.SourceSamples == 0 {
 			timing.FirstPacketMS = msSince(requested)
 			s.mark(r, "speech_first_packet")
 		}
 		timing.SourceSamples += len(pcm) / 2
-		if stretcher != nil {
-			pcm = stretcher.Feed(pcm)
-		}
-		s.sendAudio(r, chunk, pcm)
+		send(leveler.Feed(pcm))
 	})
-	if err == nil && stretcher != nil {
-		s.sendAudio(r, chunk, stretcher.Flush())
+	if err == nil {
+		send(leveler.Flush())
+		if stretcher != nil {
+			s.sendAudio(r, chunk, stretcher.Flush())
+		}
 	}
+	s.mu.Lock()
+	s.leveled, s.levelDB = voiceName, leveler.GainDB()
+	s.mu.Unlock()
 	s.mu.Lock()
 	chunk.Complete = err == nil
 	timing.DoneMS, timing.Samples = msSince(requested), chunk.Samples
