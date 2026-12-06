@@ -26,7 +26,7 @@ const (
 	PathRealtime = "/v1/voice/realtime"
 	PathHealth   = "/healthz"
 
-	// waitLimit is how long a caller waits for a worker.
+	// waitLimit is how long a caller waits for a worker started for it.
 	waitLimit = 10 * time.Second
 	// writeLimit is how long a caller may take to accept a message.
 	writeLimit = 30 * time.Second
@@ -108,7 +108,7 @@ func (f *Front) Run(ctx context.Context) {
 // keep holds one ready worker at a time and replaces each one a caller takes.
 func (f *Front) keep(ctx context.Context) {
 	for ctx.Err() == nil {
-		worker, err := f.ready()
+		worker, err := f.ready(readyLimit)
 		if err == nil {
 			select {
 			case f.idle <- worker:
@@ -128,12 +128,23 @@ func (f *Front) keep(ctx context.Context) {
 	}
 }
 
-func (f *Front) ready() (*Worker, error) {
+// take gives a caller a ready worker: a spare one, or one started for it when
+// callers arrive faster than the spares are replaced.
+func (f *Front) take() (*Worker, error) {
+	select {
+	case worker := <-f.idle:
+		return worker, nil
+	default:
+		return f.ready(waitLimit)
+	}
+}
+
+func (f *Front) ready(limit time.Duration) (*Worker, error) {
 	worker, err := f.start()
 	if err != nil {
 		return nil, err
 	}
-	worker.Link.SetReadDeadline(time.Now().Add(readyLimit))
+	worker.Link.SetReadDeadline(time.Now().Add(limit))
 	kind, _, err := worker.Link.Receive()
 	worker.Link.SetReadDeadline(time.Time{})
 	if err != nil || kind != link.Ready {
@@ -173,13 +184,10 @@ func (f *Front) realtime(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	var worker *Worker
-	select {
-	case worker = <-f.idle:
-	case <-time.After(waitLimit):
+	worker, err := f.take()
+	if err != nil {
+		slog.Error("start a worker", "error", err)
 		socket.Close(websocket.StatusTryAgainLater, reasonBusy)
-		return
-	case <-ctx.Done():
 		return
 	}
 	defer worker.Link.Close()

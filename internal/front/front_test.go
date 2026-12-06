@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +112,10 @@ type harness struct {
 	key      *ecdh.PrivateKey
 	services *services
 	url      string
+	// starts counts the workers started; a worker becomes ready once held
+	// is closed.
+	starts atomic.Int32
+	held   atomic.Pointer[chan struct{}]
 }
 
 // newHarness serves callers with workers that run in the test's process.
@@ -141,13 +146,29 @@ func (h *harness) startWorker() (*Worker, error) {
 		return nil, err
 	}
 	gone := make(chan struct{})
+	h.starts.Add(1)
+	held := h.held.Load()
 	go func() {
 		defer close(gone)
+		if held != nil {
+			<-*held
+		}
 		if far.Send(link.Ready, nil) == nil {
 			worker.Serve(context.Background(), far, h.key.PublicKey().Bytes(), h.services.upstream)
 		}
 	}()
 	return &Worker{Link: near, Stop: func() { far.Close() }, Gone: gone}, nil
+}
+
+func (h *harness) awaitStarts(want int32) {
+	h.t.Helper()
+	deadline := time.Now().Add(testWait)
+	for h.starts.Load() != want {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%d workers were started, want %d", h.starts.Load(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func (h *harness) awaitRunning(want int) {
@@ -355,6 +376,33 @@ func TestCallersTheFrontTurnsAway(t *testing.T) {
 	h.open(nil)
 	if _, _, err := h.dial(nil, channel.Subprotocol); err == nil {
 		t.Fatal("a caller beyond the limit was accepted")
+	}
+}
+
+func TestCallerWithoutASpareWorkerStartsItsOwn(t *testing.T) {
+	h := newHarness(t, 4)
+	h.awaitStarts(1)
+	held := make(chan struct{})
+	h.held.Store(&held)
+
+	opened := make(chan error, 2)
+	for range 2 {
+		go func() {
+			socket, ctx, err := h.dial(nil, channel.Subprotocol)
+			if err == nil {
+				_, err = channeltest.Call(ctx, channeltest.Socket{Conn: socket}, h.key.PublicKey().Bytes())
+			}
+			opened <- err
+		}()
+	}
+	// One caller takes the spare worker, which is replaced; the other does
+	// not wait for the replacement.
+	h.awaitStarts(3)
+	close(held)
+	for range 2 {
+		if err := <-opened; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
