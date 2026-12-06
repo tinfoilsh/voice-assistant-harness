@@ -338,6 +338,7 @@ export class VoiceAssistant {
         this.history = event.messages ?? [];
         break;
       case "turn.dropped":
+      case "turn.passed":
       case "error":
         this.rest();
         break;

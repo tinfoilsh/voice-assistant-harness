@@ -28,6 +28,15 @@ export interface Config {
   speed: number;
   /** Function definitions in the chat completions format. */
   tools: unknown[] | null;
+  /**
+   * Answer only the spoken turns meant for the assistant: `gate_model` judges
+   * each turn, and the assistant speaks from the probability `gate_threshold`
+   * on. `name` is what people call the assistant.
+   */
+  gate: boolean;
+  gate_model: string;
+  gate_threshold: number;
+  name: string;
 }
 
 /** Changes the settings it names; `messages` replaces the conversation so far. */
@@ -68,7 +77,9 @@ export type ServerEvent =
   | { type: "transcript.partial"; turn: number; text: string }
   | { type: "transcript.final"; turn?: number; text: string; source: "spoken" | "typed" }
   | { type: "turn.dropped"; turn: number; reason: string }
-  | { type: "response.start"; response: string; config: Config; turn?: number; merged?: boolean }
+  /** The gate found a turn was not meant for the assistant: it was heard and is not answered. */
+  | { type: "turn.passed"; turn: number; reason: string; probability?: number }
+  | { type: "response.start"; response: string; config: Config; turn?: number; merged?: boolean; probability?: number; reason?: string }
   | { type: "response.reasoning"; response: string; delta: string }
   | { type: "response.text"; response: string; delta: string }
   | { type: "tool.call"; response: string; call: ToolCall }

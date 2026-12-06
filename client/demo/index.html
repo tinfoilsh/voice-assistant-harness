@@ -45,6 +45,13 @@
         </select>
       </label>
       <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+      <label title="A decision model judges each spoken turn, and the assistant stays silent unless the turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. Turns it does not answer stay in the conversation. Typed messages are always answered.">
+        <input type="checkbox" id="chk-gate"> answer only when addressed, as
+        <input type="text" id="inp-name" size="8" maxlength="64" title="The name people call the assistant">
+      </label>
+      <label title="The assistant speaks when the decision model's probability that a turn is meant for it reaches this value.">from probability
+        <input type="number" id="num-gate" min="0.05" max="1" step="0.05">
+      </label>
       <button id="btn-reset">New conversation</button>
     </div>
     <div id="conversation" aria-live="polite"></div>

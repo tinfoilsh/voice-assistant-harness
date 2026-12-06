@@ -53,6 +53,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0 4px;
 .msg { max-width: 88%; padding: 7px 11px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--busy-bg); }
 .msg.user.partial { opacity: .65; font-style: italic; }
+.msg.user.passed { background: none; border: 1px dashed var(--line); color: var(--muted); }
 .msg.assistant { align-self: flex-start; background: var(--idle-bg); }
 .msg.tool { align-self: flex-start; font: 12px ui-monospace, Menlo, monospace; color: var(--muted); border: 1px dashed var(--line); }
 .msg.thinking { align-self: flex-start; font-size: 12px; font-style: italic; color: var(--muted); border-left: 2px solid var(--line); border-radius: 0; padding: 1px 10px; }

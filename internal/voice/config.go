@@ -14,6 +14,9 @@ const (
 	DefaultTranscriber     = "voxtral-mini-4b-realtime"
 	DefaultSpeechModel     = "qwen3-tts"
 	DefaultSpeed           = 1.0
+	DefaultGateModel       = "decision-medium"
+	DefaultGateThreshold   = 0.5
+	DefaultName            = "Juniper"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
 		"to three short sentences unless the user asks for more. The user's words come from speech " +
@@ -48,6 +51,9 @@ func DefaultConfig() Config {
 		Voice:           defaultVoices[DefaultSpeechModel],
 		Speed:           DefaultSpeed,
 		Tools:           []json.RawMessage{},
+		GateModel:       DefaultGateModel,
+		GateThreshold:   DefaultGateThreshold,
+		Name:            DefaultName,
 	}
 }
 
@@ -73,6 +79,8 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 		{"transcriber", u.Transcriber, &c.Transcriber, false},
 		{"speech_model", u.SpeechModel, &c.SpeechModel, false},
 		{"voice", u.Voice, &c.Voice, false},
+		{"gate_model", u.GateModel, &c.GateModel, false},
+		{"name", u.Name, &c.Name, false},
 	} {
 		if name.value == nil {
 			continue
@@ -92,6 +100,15 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 			return c, fmt.Errorf("speed must be from %v to %v", speech.MinSpeed, speech.MaxSpeed)
 		}
 		c.Speed = *u.Speed
+	}
+	if u.Gate != nil {
+		c.Gate = *u.Gate
+	}
+	if u.GateThreshold != nil {
+		if !(*u.GateThreshold > 0 && *u.GateThreshold <= 1) {
+			return c, fmt.Errorf("gate_threshold must be above 0 and at most 1")
+		}
+		c.GateThreshold = *u.GateThreshold
 	}
 	if u.Tools != nil {
 		if len(*u.Tools) > maxTools {

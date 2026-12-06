@@ -40,6 +40,7 @@ const (
 
 	statusRunning  = "running"
 	statusStopping = "stopping"
+	statusPassed   = "passed"
 
 	toolInterrupted = `{"error":"the reply was interrupted before the tool returned"}`
 	toolTimedOut    = `{"error":"the tool did not return in time"}`
@@ -54,7 +55,9 @@ var errReplyRunning = errors.New("the conversation cannot be replaced while a re
 type reply struct {
 	id       string
 	config   Config
+	turn     int
 	userText string
+	merged   bool
 	began    time.Time
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -63,6 +66,12 @@ type reply struct {
 	drained   chan struct{}
 	drainOnce sync.Once
 	stopped   chan int
+	// decided closes with the gate's verdict; speak, probability and reason
+	// are set before it. A reply that is not gated starts decided.
+	decided     chan struct{}
+	speak       bool
+	probability *float64
+	reason      string
 
 	status          string
 	rounds          []*round
@@ -108,7 +117,8 @@ func (s *Session) mark(r *reply, name string) {
 
 // startReply answers the conversation with text added as the caller's turn.
 // Speech that follows a reply the caller heard nothing of continues the turn
-// that reply answered.
+// that reply answered. With the gate on, a spoken turn's reply is produced at
+// once and held until the gate's verdict; a typed turn is always answered.
 func (s *Session) startReply(text string, turn int) {
 	if !s.lockFlow(s.ctx) {
 		return
@@ -121,10 +131,19 @@ func (s *Session) startReply(text string, turn int) {
 		s.interruptLocked(current, reasonNewTurn, nil)
 	}
 	s.mu.Lock()
+	gated := s.config.Gate && turn > 0
+	latest, separator := text, " "
+	var input string
+	if gated {
+		input = gateInput(s.config.Name, s.history, latest)
+	}
+	if s.config.Gate {
+		separator = unansweredSeparator
+	}
 	merged := len(s.history) > 0 && s.history[len(s.history)-1].Role == "user"
 	if merged {
 		last := &s.history[len(s.history)-1]
-		joined := strings.TrimSpace(deref(last.Content) + " " + text)
+		joined := strings.TrimSpace(deref(last.Content) + separator + text)
 		last.Content = &joined
 		text = joined
 	} else {
@@ -133,17 +152,31 @@ func (s *Session) startReply(text string, turn int) {
 	s.replies++
 	ctx, cancel := context.WithCancel(s.ctx)
 	r := &reply{
-		id: "r" + strconv.Itoa(s.replies), config: s.config, userText: text, began: time.Now(), ctx: ctx, cancel: cancel,
-		finished: make(chan struct{}), drained: make(chan struct{}), stopped: make(chan int, 1),
+		id: "r" + strconv.Itoa(s.replies), config: s.config, turn: turn, userText: text, merged: merged, began: time.Now(),
+		ctx: ctx, cancel: cancel, finished: make(chan struct{}), drained: make(chan struct{}), stopped: make(chan int, 1),
+		decided: make(chan struct{}), speak: !gated,
 		status: statusRunning, onset: -1, waits: map[string]chan string{}, timings: map[string]float64{},
 	}
 	s.reply = r
-	config := r.config
 	history := slices.Clone(s.history)
 	s.mu.Unlock()
-	s.emit(ServerEvent{Type: ServerResponseStart, Response: r.id, Turn: turn, Text: text, Merged: merged, Config: &config})
+	if !gated {
+		close(r.decided)
+		s.announce(r)
+	}
 	s.emit(ServerEvent{Type: ServerHistory, Messages: history, Reason: "user turn"})
+	if gated {
+		s.tasks.Go(func() { s.gate(r, input, latest) })
+	}
 	s.tasks.Go(func() { s.run(r) })
+}
+
+// announce tells the client that a reply is on its way.
+func (s *Session) announce(r *reply) {
+	s.emit(ServerEvent{
+		Type: ServerResponseStart, Response: r.id, Turn: r.turn, Text: r.userText, Merged: r.merged, Config: &r.config,
+		Probability: r.probability, Reason: r.reason,
+	})
 }
 
 func deref(text *string) string {
@@ -213,10 +246,15 @@ func (s *Session) run(r *reply) {
 }
 
 // converse runs model turns until one calls no tool, passing each finished
-// sentence on to be spoken.
+// sentence on to be spoken. Nothing of a reply is shown, spoken or run as a
+// tool before the reply is admitted.
 func (s *Session) converse(r *reply, sentences chan<- sentence) error {
+	instructions := r.config.Instructions
+	if r.config.Gate {
+		instructions += "\n\n" + fmt.Sprintf(roomInstructions, r.config.Name)
+	}
 	s.mu.Lock()
-	messages := append([]Message{{Role: "system", Content: &r.config.Instructions}}, s.history...)
+	messages := append([]Message{{Role: "system", Content: &instructions}}, s.history...)
 	s.mu.Unlock()
 	limit := maxReplyTokens
 	if r.config.ReasoningEffort != reasoningOff {
@@ -247,18 +285,28 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 		}, func(delta ChatDelta) {
 			if delta.Reasoning != "" {
 				s.mark(r, "llm_first_reasoning")
+			}
+			if delta.Text != "" {
+				s.mark(r, "llm_first_text")
+			}
+			if !r.admitted() {
+				return
+			}
+			if delta.Reasoning != "" {
 				s.emit(ServerEvent{Type: ServerResponseReasoning, Response: r.id, Delta: delta.Reasoning})
 			}
 			if delta.Text == "" || passErr != nil {
 				return
 			}
 			s.mu.Lock()
-			r.markLocked("llm_first_text")
 			current.text += delta.Text
 			s.mu.Unlock()
 			s.emit(ServerEvent{Type: ServerResponseText, Response: r.id, Delta: delta.Text})
 			passErr = pass(chunker.Feed(delta.Text))
 		})
+		if !r.admitted() {
+			return r.ctx.Err()
+		}
 		if err == nil {
 			err = passErr
 		}
@@ -487,6 +535,13 @@ func (s *Session) interruptLocked(r *reply, reason string, played *int) {
 	s.mu.Lock()
 	if r.status != statusRunning {
 		s.mu.Unlock()
+		return
+	}
+	select {
+	case <-r.decided:
+	default:
+		s.mu.Unlock()
+		s.passLocked(r, passedNextTurn, nil)
 		return
 	}
 	r.status = statusStopping

@@ -16,6 +16,9 @@ type Upstream interface {
 	Chat(ctx context.Context, request ChatRequest, delta func(ChatDelta)) (ChatResult, error)
 	// Speak streams a sentence as OutputSampleRate PCM.
 	Speak(ctx context.Context, request SpeechRequest, audio func(pcm []byte)) error
+	// Decide returns how likely the answer to a yes-or-no question about a
+	// text is yes.
+	Decide(ctx context.Context, request DecisionRequest) (float64, error)
 }
 
 // Transcriber recognizes speech a segment at a time.
@@ -55,4 +58,10 @@ type SpeechRequest struct {
 	Model string
 	Voice string
 	Text  string
+}
+
+type DecisionRequest struct {
+	Model    string
+	Input    string
+	Question string
 }

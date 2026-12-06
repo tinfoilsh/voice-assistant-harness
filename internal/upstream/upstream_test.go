@@ -160,6 +160,34 @@ func TestSpeakRejectsAnotherFormat(t *testing.T) {
 	}
 }
 
+func TestDecideReturnsTheProbability(t *testing.T) {
+	var sent decisionBody
+	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != decisionPath {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewDecoder(r.Body).Decode(&sent)
+		fmt.Fprintf(w, `{"model":"decision-medium","answers":[{"type":"predicate","name":%q,"probability":0.25}]}`, sent.Questions[0].Name)
+	})
+	probability, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium", Input: "A line.", Question: "Is it a line?"})
+	if err != nil || probability != 0.25 {
+		t.Fatalf("probability %v, error %v", probability, err)
+	}
+	if sent.Model != "decision-medium" || sent.Input != "A line." || len(sent.Questions) != 1 || sent.Questions[0].Type != decisionPredicate || sent.Questions[0].Instructions != "Is it a line?" {
+		t.Fatalf("request %+v", sent)
+	}
+}
+
+func TestDecideRejectsAnAnswerWithoutAProbability(t *testing.T) {
+	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"answers":[{"type":"choice","name":"question","choice":"yes"}]}`))
+	})
+	if _, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium"}); err == nil || !strings.Contains(err.Error(), "probability") {
+		t.Fatalf("error %v", err)
+	}
+}
+
 // recognizer stands in for the realtime service: it answers every commit with
 // the number of audio bytes it received for that segment.
 type recognizer struct {

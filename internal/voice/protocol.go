@@ -34,6 +34,7 @@ const (
 	ServerTranscriptPartial = "transcript.partial"
 	ServerTranscriptFinal   = "transcript.final"
 	ServerTurnDropped       = "turn.dropped"
+	ServerTurnPassed        = "turn.passed"
 	ServerResponseStart     = "response.start"
 	ServerResponseReasoning = "response.reasoning"
 	ServerResponseText      = "response.text"
@@ -92,6 +93,13 @@ type Config struct {
 	// Tools are function definitions in the chat completions format. The
 	// client runs them and returns each result.
 	Tools []json.RawMessage `json:"tools"`
+	// Gate makes the assistant answer only the spoken turns meant for it:
+	// GateModel judges each turn, and the assistant speaks from the
+	// probability GateThreshold on. Name is what people call the assistant.
+	Gate          bool    `json:"gate"`
+	GateModel     string  `json:"gate_model"`
+	GateThreshold float64 `json:"gate_threshold"`
+	Name          string  `json:"name"`
 }
 
 // ConfigUpdate changes the fields it names.
@@ -104,6 +112,10 @@ type ConfigUpdate struct {
 	Voice           *string            `json:"voice,omitempty"`
 	Speed           *float64           `json:"speed,omitempty"`
 	Tools           *[]json.RawMessage `json:"tools,omitempty"`
+	Gate            *bool              `json:"gate,omitempty"`
+	GateModel       *string            `json:"gate_model,omitempty"`
+	GateThreshold   *float64           `json:"gate_threshold,omitempty"`
+	Name            *string            `json:"name,omitempty"`
 	// Messages replaces the conversation so far, for a client that keeps it.
 	Messages *[]Message `json:"messages,omitempty"`
 }
@@ -155,6 +167,9 @@ type ServerEvent struct {
 	Message string    `json:"message,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
 	Done    *Summary  `json:"done,omitempty"`
+	// response.start and turn.passed: how likely the gate found it that the
+	// turn was meant for the assistant.
+	Probability *float64 `json:"probability,omitempty"`
 	// history: the conversation as the caller heard it.
 	Messages []Message `json:"messages,omitempty"`
 }

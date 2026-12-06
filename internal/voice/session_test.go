@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 )
@@ -26,6 +27,9 @@ type stubUpstream struct {
 	turns       []stubTurn
 	requests    []ChatRequest
 	spoken      []SpeechRequest
+	// decide stands in for the gate's model.
+	decide    func(ctx context.Context, request DecisionRequest) (float64, error)
+	decisions []DecisionRequest
 	// speechGate, when set, holds each sentence's audio back until it
 	// receives.
 	speechGate chan struct{}
@@ -104,6 +108,13 @@ func (u *stubUpstream) Speak(ctx context.Context, request SpeechRequest, audio f
 	audio(pcm[:half])
 	audio(pcm[half:])
 	return nil
+}
+
+func (u *stubUpstream) Decide(ctx context.Context, request DecisionRequest) (float64, error) {
+	u.mu.Lock()
+	u.decisions = append(u.decisions, request)
+	u.mu.Unlock()
+	return u.decide(ctx, request)
 }
 
 // client is the far end of a session: it records what the session sends.
@@ -412,5 +423,147 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 	c.playAll(1)
 	if spoken := up.spoken[0]; spoken.Model != model || spoken.Voice != defaultVoices[model] {
 		t.Fatalf("speech request %+v", spoken)
+	}
+}
+
+const (
+	testAddressed = 0.9
+	testSideTalk  = 0.1
+)
+
+// byName is a gate that finds a turn meant for the assistant when the turn
+// names it.
+func byName(_ context.Context, request DecisionRequest) (float64, error) {
+	if strings.Contains(request.Input, gateLatest+DefaultName) {
+		return testAddressed, nil
+	}
+	return testSideTalk, nil
+}
+
+func gated() *ConfigUpdate {
+	on := true
+	return &ConfigUpdate{Gate: &on}
+}
+
+func TestGateLeavesSideTalkUnansweredAndInTheConversation(t *testing.T) {
+	up := &stubUpstream{decide: byName, turns: []stubTurn{{text: "Nobody asked me."}, {text: "It is noon."}, {text: "Typed answer."}}}
+	c := newClient(t, up, gated())
+	c.say(up, "Did you lock the door?")
+
+	passed := c.next(ServerTurnPassed, 1)
+	if passed.Turn != 1 || passed.Reason != passedNotAddressed || passed.Probability == nil || *passed.Probability != testSideTalk {
+		t.Fatalf("passed turn %+v", passed)
+	}
+	if c.count(ServerResponseStart)+c.count(ServerResponseText) != 0 || len(up.spoken) != 0 {
+		t.Fatalf("a reply to side talk was shown or spoken: %v, %+v", c.types(), up.spoken)
+	}
+	if got := c.history(); !slices.Equal(got, []string{"user:Did you lock the door?"}) {
+		t.Fatalf("history %q", got)
+	}
+
+	c.say(up, DefaultName+", what time is it?")
+	c.playAll(1)
+	if start := c.next(ServerResponseStart, 1); start.Turn != 2 || !start.Merged || start.Probability == nil || *start.Probability != testAddressed {
+		t.Fatalf("reply start %+v", start)
+	}
+	want := []string{"user:Did you lock the door?\n" + DefaultName + ", what time is it?", "assistant:It is noon."}
+	if got := c.history(); !slices.Equal(got, want) {
+		t.Fatalf("history %q", got)
+	}
+	if input := up.decisions[1].Input; !strings.HasSuffix(input, "\nDid you lock the door?\n"+gateLatest+DefaultName+", what time is it?") {
+		t.Fatalf("the gate read %q", input)
+	}
+	if instructions := deref(up.requests[1].Messages[0].Content); !strings.Contains(instructions, DefaultName) {
+		t.Fatalf("the reply model was not told its name: %q", instructions)
+	}
+
+	c.session.Handle(ClientEvent{Type: ClientText, Text: "A typed question"})
+	c.playAll(2)
+	if len(up.decisions) != 2 {
+		t.Fatalf("the gate judged a typed turn: %+v", up.decisions)
+	}
+}
+
+func TestGateHoldsAReplyUntilItsVerdict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		verdict := make(chan float64)
+		call := ToolCall{ID: "call_1", Type: "function", Function: ToolFunction{Name: "save_note", Arguments: "{}"}}
+		up := &stubUpstream{turns: []stubTurn{{reasoning: "Noon.", text: "It is noon."}, {calls: []ToolCall{call}}}}
+		up.decide = func(ctx context.Context, _ DecisionRequest) (float64, error) {
+			select {
+			case probability := <-verdict:
+				return probability, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		c := newClient(t, up, gated())
+		shown := func() int {
+			return c.count(ServerResponseStart) + c.count(ServerResponseReasoning) + c.count(ServerResponseText) + c.count(ServerToolCall)
+		}
+
+		c.say(up, "What time is it?")
+		synctest.Wait()
+		if len(up.requests) != 1 || shown() != 0 || len(up.spoken) != 0 {
+			t.Fatalf("before the verdict: %d model requests, events %v, speech %+v", len(up.requests), c.types(), up.spoken)
+		}
+		verdict <- testAddressed
+		if done := c.playAll(1).Done; done.TextHeard != "It is noon." || done.TimingsMS["gate_done"] > done.TimingsMS["first_sentence"] {
+			t.Fatalf("summary %+v", done)
+		}
+
+		before := shown()
+		c.say(up, "Write that down, Sam.")
+		synctest.Wait()
+		if len(up.requests) != 2 || shown() != before {
+			t.Fatalf("before the verdict: %d model requests, events %v", len(up.requests), c.types())
+		}
+		verdict <- testSideTalk
+		c.next(ServerTurnPassed, 1)
+		want := []string{"user:What time is it?", "assistant:It is noon.", "user:Write that down, Sam."}
+		if got := c.history(); shown() != before || !slices.Equal(got, want) {
+			t.Fatalf("a passed turn left a trace: events %v, history %q", c.types(), got)
+		}
+	})
+}
+
+func TestGateWithoutAVerdictAnswersOnlyWhenNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{turns: []stubTurn{{text: "Unheard."}, {text: "Unheard."}, {text: "It is noon."}}}
+		up.decide = func(ctx context.Context, _ DecisionRequest) (float64, error) {
+			<-ctx.Done()
+			return 0, ctx.Err()
+		}
+		c := newClient(t, up, gated())
+
+		c.say(up, "What time is it?")
+		if passed := c.next(ServerTurnPassed, 1); passed.Reason != passedLate || passed.Probability != nil {
+			t.Fatalf("passed turn %+v", passed)
+		}
+
+		c.say(up, "Is it late?")
+		synctest.Wait()
+		c.say(up, DefaultName+", what time is it?")
+		if passed := c.next(ServerTurnPassed, 2); passed.Turn != 2 || passed.Reason != passedNextTurn {
+			t.Fatalf("passed turn %+v", passed)
+		}
+		c.playAll(1)
+		if start := c.next(ServerResponseStart, 1); start.Turn != 3 || start.Reason != spokeNamed+passedLate || start.Probability != nil {
+			t.Fatalf("reply start %+v", start)
+		}
+	})
+}
+
+func TestGateSettingsAreChecked(t *testing.T) {
+	c := newClient(t, &stubUpstream{}, nil)
+	if config := c.next(ServerSessionReady, 1).Config; config.Gate || config.GateModel != DefaultGateModel || config.GateThreshold != DefaultGateThreshold || config.Name != DefaultName {
+		t.Fatalf("configuration %+v", config)
+	}
+	zero, name := 0.0, ""
+	for field, update := range map[string]*ConfigUpdate{"gate_threshold": {GateThreshold: &zero}, "name": {Name: &name}} {
+		c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: update})
+		if refused := c.next(ServerError, c.count(ServerError)); refused.Scope != scopeConfig || !strings.Contains(refused.Message, field) {
+			t.Fatalf("refusal of %s: %+v", field, refused)
+		}
 	}
 }

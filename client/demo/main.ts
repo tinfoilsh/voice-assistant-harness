@@ -1,4 +1,4 @@
-import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type ConfigUpdate, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
+import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Config, type ConfigUpdate, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
@@ -80,6 +80,8 @@ let history: Message[] = [];
 let attempt = 0;
 let lastTurnEnd = 0;
 let partialBubble: HTMLElement | undefined;
+/** The bubble of each spoken turn, to mark what the gate decided about it. */
+const turnBubbles = new Map<number, HTMLElement>();
 const replies = new Map<string, ReplyView>();
 const va = {
   events: [] as (ServerEvent & { at: number })[],
@@ -142,7 +144,7 @@ function showActivity(activity: Activity) {
   }
 }
 
-function showSettings(config: { speech_model: string; voice: string; speed: number; reasoning_effort: string }) {
+function showSettings(config: Config) {
   $<HTMLSelectElement>("sel-tts").value = config.speech_model;
   const voices = $<HTMLSelectElement>("sel-voice");
   voices.replaceChildren(...(VOICES[config.speech_model] ?? [config.voice]).map((voice) => new Option(voice, voice)));
@@ -150,7 +152,17 @@ function showSettings(config: { speech_model: string; voice: string; speed: numb
   $<HTMLInputElement>("rng-speed").value = String(config.speed);
   $("speed-value").textContent = `${config.speed.toFixed(2)}×`;
   $<HTMLSelectElement>("sel-think").value = config.reasoning_effort;
-  settings = { speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort };
+  $<HTMLInputElement>("chk-gate").checked = config.gate;
+  $<HTMLInputElement>("inp-name").value = config.name;
+  $<HTMLInputElement>("num-gate").value = String(config.gate_threshold);
+  settings = {
+    speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort,
+    gate: config.gate, name: config.name, gate_threshold: config.gate_threshold,
+  };
+}
+
+function verdict(probability?: number) {
+  return probability === undefined ? "" : ` (probability ${probability.toFixed(2)})`;
 }
 
 function onEvent(event: ServerEvent) {
@@ -190,10 +202,20 @@ function onEvent(event: ServerEvent) {
       el.className = "msg user";
       el.textContent = event.text;
       partialBubble = undefined;
+      if (event.turn) turnBubbles.set(event.turn, el);
+      break;
+    }
+    case "turn.passed": {
+      const el = turnBubbles.get(event.turn);
+      if (!el) break;
+      el.classList.add("passed");
+      addTag(el, `heard, not answered: ${event.reason}${verdict(event.probability)}`);
       break;
     }
     case "response.start": {
       const fromSpeech = Boolean(event.turn) && lastTurnEnd > 0;
+      const asked = event.turn ? turnBubbles.get(event.turn) : undefined;
+      if (asked && event.config.gate) addTag(asked, `answered${verdict(event.probability)}${event.reason ? `: ${event.reason}` : ""}`);
       replies.set(event.response, {
         id: event.response,
         origin: fromSpeech ? lastTurnEnd - END_SILENCE_MS : at,
@@ -454,6 +476,7 @@ $("btn-mic").onclick = toggleMicrophone;
 $("btn-stop").onclick = () => void assistant?.stop();
 $("btn-reset").onclick = async () => {
   history = [];
+  turnBubbles.clear();
   $("conversation").replaceChildren();
   bubble("note", "new conversation");
   const previous = assistant;
@@ -466,6 +489,9 @@ $<HTMLSelectElement>("sel-voice").onchange = (event) => choose({ voice: (event.t
 $<HTMLInputElement>("rng-speed").oninput = (event) => ($("speed-value").textContent = `${Number((event.target as HTMLInputElement).value).toFixed(2)}×`);
 $<HTMLInputElement>("rng-speed").onchange = (event) => choose({ speed: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-think").onchange = (event) => choose({ reasoning_effort: (event.target as HTMLSelectElement).value });
+$<HTMLInputElement>("chk-gate").onchange = (event) => choose({ gate: (event.target as HTMLInputElement).checked });
+$<HTMLInputElement>("inp-name").onchange = (event) => choose({ name: (event.target as HTMLInputElement).value.trim() });
+$<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
 $<HTMLFormElement>("form-text").onsubmit = async (event) => {
   event.preventDefault();

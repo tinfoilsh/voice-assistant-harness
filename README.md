@@ -12,6 +12,8 @@ The first event is `session.update` with the session's settings and a `credentia
 
 [internal/voice/protocol.go](internal/voice/protocol.go) defines the events and the session settings. Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client decides when a turn ends (`turn.end`), reports how much of a reply it has played (`playback`), and runs the tools it declares (`tool.call`, `tool.result`).
 
+With the `gate` setting on, the session answers only the spoken turns meant for the assistant. A decision model judges each turn while the reply is already being written; the reply is held until the verdict and dropped unseen when the turn was not for the assistant (`turn.passed`). Such a turn stays in the conversation as speech the assistant heard.
+
 ## Isolation
 
 The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, every network destination but port 443, new processes, and the means to inspect another process ([internal/confine](internal/confine)).
