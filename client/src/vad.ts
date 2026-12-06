@@ -3,7 +3,7 @@ import * as ort from "onnxruntime-web/wasm";
 import { INPUT_SAMPLE_RATE } from "./protocol.js";
 import { WINDOW_SAMPLES } from "./endpointer.js";
 
-/** Samples of the previous window that Silero v5 reads before each window. */
+/** Samples of the previous window that Silero reads before each window. */
 const CONTEXT_SAMPLES = 64;
 const STATE_SHAPE = [2, 1, 128] as const;
 const STATE_SIZE = STATE_SHAPE[0] * STATE_SHAPE[1] * STATE_SHAPE[2];

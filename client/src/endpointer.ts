@@ -1,6 +1,6 @@
 import { INPUT_SAMPLE_RATE } from "./protocol.js";
 
-/** Samples in one detection window, the size Silero v5 expects at 16 kHz. */
+/** Samples in one detection window, the size Silero expects at 16 kHz. */
 export const WINDOW_SAMPLES = 512;
 export const WINDOW_MS = (WINDOW_SAMPLES * 1000) / INPUT_SAMPLE_RATE;
 

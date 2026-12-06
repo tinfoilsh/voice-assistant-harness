@@ -24,7 +24,11 @@ await assistant.startMicrophone();
 
 Create the assistant from a click, so that the browser lets the page play audio. `credential` returns the caller's Tinfoil API key or access token and is read for every request; leave it out when a relay of yours adds the key. Tools run in the page. `assistant.history` holds the conversation as the caller heard it; pass it as `session.messages` to continue it in a new session.
 
-The page serves two files itself: `assets/silero_vad.onnx` from this package, the [Silero VAD](https://github.com/snakers4/silero-vad) model (MIT license), and `ort-wasm-simd-threaded.wasm` from `onnxruntime-web`.
+The page serves `ort-wasm-simd-threaded.wasm` from `onnxruntime-web` itself, and the model in `assets` of this package:
+
+| File | Model | Source | SHA-256 | License |
+|---|---|---|---|---|
+| `silero_vad.onnx` | Silero VAD v6.3 | `src/silero_vad/data/silero_vad.onnx` of [snakers4/silero-vad](https://github.com/snakers4/silero-vad/tree/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01) at tag `v6.3`, the file of the `silero-vad` 6.3 package | `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` | MIT |
 
 `VoiceConnection`, `Capture`, `Player`, `SpeechDetector` and `Endpointer` are exported for a page that wants only some of the parts.
 
