@@ -156,10 +156,20 @@ function showSettings(config: Config) {
   $<HTMLInputElement>("inp-name").value = config.name;
   $<HTMLInputElement>("num-gate").value = String(config.gate_threshold);
   $<HTMLInputElement>("num-context").value = String(config.gate_context);
+  // A service from before the setting does not report it.
+  $("lbl-diarize").hidden = config.diarize === undefined;
+  $<HTMLInputElement>("chk-diarize").checked = Boolean(config.diarize);
   settings = {
     speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort,
     gate: config.gate, name: config.name, gate_threshold: config.gate_threshold, gate_context: config.gate_context,
+    diarize: config.diarize,
   };
+}
+
+/** "Speaker 2", or "Speakers 2 and 1" when several people spoke in one turn. */
+function speakerNames(speakers: number[]) {
+  if (speakers.length === 1) return `Speaker ${speakers[0]}`;
+  return `Speakers ${speakers.slice(0, -1).join(", ")} and ${speakers.at(-1)}`;
 }
 
 function verdict(probability?: number) {
@@ -190,6 +200,10 @@ function onEvent(event: ServerEvent) {
       else if (event.state === "ready" && va.state.banner.startsWith("Speech recognition")) banner("");
       break;
     }
+    case "diarizer":
+      if (event.state === "error") banner(`Speaker labels are unavailable: ${event.message ?? ""}`, "warn");
+      else if (event.state === "ready" && va.state.banner.startsWith("Speaker labels")) banner("");
+      break;
     case "transcript.partial":
       partialBubble ??= bubble("user partial", "");
       partialBubble.textContent = event.text || "…";
@@ -202,6 +216,13 @@ function onEvent(event: ServerEvent) {
       const el = partialBubble ?? bubble("user", "");
       el.className = "msg user";
       el.textContent = event.text;
+      if (event.speakers?.length) {
+        const who = document.createElement("span");
+        who.className = "who";
+        who.style.setProperty("--speaker", String(event.speakers[0]));
+        who.textContent = speakerNames(event.speakers);
+        el.prepend(who);
+      }
       partialBubble = undefined;
       if (event.turn) turnBubbles.set(event.turn, el);
       break;
@@ -493,6 +514,7 @@ $<HTMLSelectElement>("sel-think").onchange = (event) => choose({ reasoning_effor
 $<HTMLInputElement>("chk-gate").onchange = (event) => choose({ gate: (event.target as HTMLInputElement).checked });
 $<HTMLInputElement>("inp-name").onchange = (event) => choose({ name: (event.target as HTMLInputElement).value.trim() });
 $<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: Number((event.target as HTMLInputElement).value) });
+$<HTMLInputElement>("chk-diarize").onchange = (event) => choose({ diarize: (event.target as HTMLInputElement).checked });
 $<HTMLInputElement>("num-context").onchange = (event) => choose({ gate_context: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
 $<HTMLFormElement>("form-text").onsubmit = async (event) => {

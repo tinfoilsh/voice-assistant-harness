@@ -54,6 +54,9 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0 4px;
 .msg.user { align-self: flex-end; background: var(--busy-bg); }
 .msg.user.partial { opacity: .65; font-style: italic; }
 .msg.user.passed { background: none; border: 1px dashed var(--line); color: var(--muted); }
+.who { display: inline-block; margin-right: 7px; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600;
+  color: #fff; background: hsl(calc(var(--speaker) * 137deg + 200deg) 55% 40%); }
+.hint { font-size: 11px; color: var(--muted); }
 .msg.assistant { align-self: flex-start; background: var(--idle-bg); }
 .msg.tool { align-self: flex-start; font: 12px ui-monospace, Menlo, monospace; color: var(--muted); border: 1px dashed var(--line); }
 .msg.thinking { align-self: flex-start; font-size: 12px; font-style: italic; color: var(--muted); border-left: 2px solid var(--line); border-radius: 0; padding: 1px 10px; }

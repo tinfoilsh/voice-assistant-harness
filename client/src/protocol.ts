@@ -39,6 +39,12 @@ export interface Config {
   gate_threshold: number;
   gate_context: number;
   name: string;
+  /**
+   * Tell the people who speak apart by their voices: each spoken turn names
+   * its speakers, numbered in the order they were first heard. The service
+   * leaves it off when it has no diarizer.
+   */
+  diarize: boolean;
 }
 
 /** Changes the settings it names; `messages` replaces the conversation so far. */
@@ -77,7 +83,9 @@ export type ServerEvent =
   | { type: "session.updated"; config: Config }
   | { type: "recognizer"; state: "connecting" | "ready" | "error"; message?: string }
   | { type: "transcript.partial"; turn: number; text: string }
-  | { type: "transcript.final"; turn?: number; text: string; source: "spoken" | "typed" }
+  | { type: "diarizer"; state: "connecting" | "ready" | "error"; message?: string }
+  /** `speakers` is who spoke in the turn, the one who spoke most first; absent when unknown. */
+  | { type: "transcript.final"; turn?: number; text: string; source: "spoken" | "typed"; speakers?: number[] }
   | { type: "turn.dropped"; turn: number; reason: string }
   /** The gate found a turn was not meant for the assistant: it was heard and is not answered. */
   | { type: "turn.passed"; turn: number; reason: string; probability?: number }
