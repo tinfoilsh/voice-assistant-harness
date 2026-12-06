@@ -46,16 +46,16 @@ func Unverified(base string, client *http.Client) *Service {
 	return &Service{base: strings.TrimRight(base, "/"), client: client}
 }
 
-// For returns the model services as one caller uses them. authorization is
-// the caller's Authorization header, sent with every request and kept nowhere
-// else.
-func (s *Service) For(authorization string) voice.Upstream {
-	return &caller{service: s, authorization: authorization}
+// For returns the model services as one caller uses them. credential gives
+// the caller's current Authorization header, which is sent with every request
+// and kept nowhere else.
+func (s *Service) For(credential func() string) voice.Upstream {
+	return &caller{service: s, credential: credential}
 }
 
 type caller struct {
-	service       *Service
-	authorization string
+	service    *Service
+	credential func() string
 }
 
 func (c *caller) post(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
@@ -64,7 +64,7 @@ func (c *caller) post(ctx context.Context, path string, body io.Reader) (*http.R
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", c.authorization)
+	request.Header.Set("Authorization", c.credential())
 	return c.service.client.Do(request)
 }
 

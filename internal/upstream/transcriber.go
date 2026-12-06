@@ -142,7 +142,7 @@ func (t *transcriber) connect(ctx context.Context, ready func()) string {
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
 	conn, response, err := websocket.Dial(dialing, t.caller.service.base+realtimePath+"?"+query.Encode(), &websocket.DialOptions{
 		HTTPClient:   t.caller.service.client,
-		HTTPHeader:   http.Header{"Authorization": {t.caller.authorization}},
+		HTTPHeader:   http.Header{"Authorization": {t.caller.credential()}},
 		Subprotocols: []string{realtimeSubprotocol},
 	})
 	cancel()

@@ -33,7 +33,7 @@ func standIn(t *testing.T, handler http.HandlerFunc) voice.Upstream {
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	return Unverified(server.URL, server.Client()).For(testCredential)
+	return Unverified(server.URL, server.Client()).For(func() string { return testCredential })
 }
 
 func TestChatCollectsTextThinkingAndToolCalls(t *testing.T) {
