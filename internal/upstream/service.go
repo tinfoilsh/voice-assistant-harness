@@ -1,0 +1,92 @@
+// Package upstream reaches the model services a conversation uses: the
+// realtime recognizer, the language model and the voice. Every request goes
+// to the attested inference router with the caller's own credential.
+package upstream
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	tinfoil "github.com/tinfoilsh/tinfoil-go"
+
+	"github.com/tinfoilsh/confidential-voice-harness/internal/voice"
+)
+
+const (
+	// routerRepo is the source repository the inference router is verified
+	// against.
+	routerRepo = "tinfoilsh/confidential-model-router"
+	// errorDetailBytes bounds how much of a service's refusal is passed on.
+	errorDetailBytes = 300
+)
+
+// Service is the inference router.
+type Service struct {
+	base   string
+	client *http.Client
+}
+
+// Attest verifies the router enclave at host and returns a service whose
+// connections are pinned to the key it attested.
+func Attest(ctx context.Context, host string) (*Service, error) {
+	verified, err := tinfoil.NewEnclaveHTTPClient(ctx, host, tinfoil.RepoPin{Repo: routerRepo}, &tinfoil.EnclaveOptions{Transport: tinfoil.TLS{}})
+	if err != nil {
+		return nil, err
+	}
+	return &Service{base: "https://" + host, client: verified.Client}, nil
+}
+
+// Unverified reaches a router at base without attestation, for tests and
+// local development.
+func Unverified(base string, client *http.Client) *Service {
+	return &Service{base: strings.TrimRight(base, "/"), client: client}
+}
+
+// For returns the model services as one caller uses them. authorization is
+// the caller's Authorization header, sent with every request and kept nowhere
+// else.
+func (s *Service) For(authorization string) voice.Upstream {
+	return &caller{service: s, authorization: authorization}
+}
+
+type caller struct {
+	service       *Service
+	authorization string
+}
+
+func (c *caller) post(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.service.base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", c.authorization)
+	return c.service.client.Do(request)
+}
+
+// refusal describes a response that is not the stream that was asked for.
+func refusal(service string, response *http.Response) error {
+	detail, _ := io.ReadAll(io.LimitReader(response.Body, errorDetailBytes))
+	return fmt.Errorf("%s returned HTTP %d: %s", service, response.StatusCode, strings.TrimSpace(string(detail)))
+}
+
+// idle cancels a request whose stream stays silent for too long.
+type idle struct {
+	timer  *time.Timer
+	within time.Duration
+}
+
+func watchIdle(ctx context.Context, within time.Duration) (context.Context, *idle, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	watch := &idle{timer: time.AfterFunc(within, cancel), within: within}
+	return ctx, watch, func() {
+		watch.timer.Stop()
+		cancel()
+	}
+}
+
+func (i *idle) touch() { i.timer.Reset(i.within) }
