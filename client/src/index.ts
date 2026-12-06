@@ -4,5 +4,6 @@ export { Capture, type CaptureHandlers } from "./capture.js";
 export { Player, type PlayerHandlers } from "./player.js";
 export { SpeechDetector, type DetectorOptions } from "./vad.js";
 export { Endpointer, WINDOW_MS, WINDOW_SAMPLES, type EndpointerOptions, type EndpointEvent } from "./endpointer.js";
+export { whisperFeatures, MEL_BANDS, MEL_FRAMES, TURN_SAMPLES } from "./logmel.js";
 export { decodePCM, encodePCM } from "./pcm.js";
 export * from "./protocol.js";
