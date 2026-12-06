@@ -15,13 +15,28 @@ export interface EndpointerOptions {
   segmentSilenceMs?: number;
   /** Silence that ends the turn. Speech that resumes sooner continues it. */
   endSilenceMs?: number;
+  /** Silence that ends a turn that `hold()` keeps open. */
+  holdSilenceMs?: number;
+  /**
+   * How long before `endSilenceMs` a `turn_check` asks whether to hold the turn
+   * open: the time that the answer may take. Without it nothing is asked.
+   */
+  checkLeadMs?: number;
 }
 
 export type EndpointEvent =
   | { kind: "segment_start" }
   | { kind: "speech_confirmed" }
   | { kind: "segment_end"; confirmed: boolean }
-  | { kind: "turn_end" };
+  /**
+   * The silence is `checkLeadMs` from ending the turn: `hold()` now keeps the
+   * turn open. The assistant adds what its end-of-turn model answered.
+   */
+  | { kind: "turn_check"; probability?: number; inferenceMs?: number }
+  /** The turn would have ended here and `hold()` keeps it open. */
+  | { kind: "turn_held" }
+  /** `silenceMs` is the silence that ended the turn. */
+  | { kind: "turn_end"; silenceMs: number };
 
 /**
  * Turns per-window speech probabilities into segments and turns. A turn is
@@ -34,12 +49,18 @@ export class Endpointer {
   private readonly minSpeechWindows: number;
   private readonly segmentSilenceWindows: number;
   private readonly endSilenceWindows: number;
+  private readonly holdSilenceWindows: number;
+  private readonly checkWindows: number | undefined;
 
   inSegment = false;
   confirmed = false;
   private voicedWindows = 0;
   private silenceWindows = 0;
-  private turnOpen = false;
+  /** Confirmed speech was heard and the turn has not ended. */
+  turnOpen = false;
+  /** `hold()` was called in the silence under way; `holding` once it has kept the turn from ending. */
+  private held = false;
+  private holding = false;
   /** Windows since the last voiced window of confirmed speech. */
   private sinceTurnSpeech = 0;
 
@@ -49,6 +70,11 @@ export class Endpointer {
     this.minSpeechWindows = Math.max(1, Math.round((options.minSpeechMs ?? 160) / WINDOW_MS));
     this.segmentSilenceWindows = Math.max(1, Math.round((options.segmentSilenceMs ?? 320) / WINDOW_MS));
     this.endSilenceWindows = Math.max(this.segmentSilenceWindows, Math.round((options.endSilenceMs ?? 640) / WINDOW_MS));
+    this.holdSilenceWindows = Math.max(this.endSilenceWindows, Math.round((options.holdSilenceMs ?? 1500) / WINDOW_MS));
+    if (options.checkLeadMs !== undefined) {
+      // At least one window ahead, so that the answer can come before the turn ends.
+      this.checkWindows = Math.max(1, this.endSilenceWindows - Math.max(1, Math.round(options.checkLeadMs / WINDOW_MS)));
+    }
   }
 
   reset(): void {
@@ -57,7 +83,16 @@ export class Endpointer {
     this.voicedWindows = 0;
     this.silenceWindows = 0;
     this.turnOpen = false;
+    this.held = this.holding = false;
     this.sinceTurnSpeech = 0;
+  }
+
+  /**
+   * Keeps the turn open past `endSilenceMs`, until `holdSilenceMs` of silence.
+   * Speech that resumes continues the turn and ends the hold.
+   */
+  hold(): void {
+    this.held = this.turnOpen;
   }
 
   /** Speech heard in the segment under way. */
@@ -88,10 +123,17 @@ export class Endpointer {
         events.push({ kind: "segment_end", confirmed: this.confirmed });
       }
     }
+    if (!this.turnOpen) return events;
+    if (this.sinceTurnSpeech === this.checkWindows) events.push({ kind: "turn_check" });
     // A segment that is still open, even an unconfirmed one, holds the turn open.
-    if (this.turnOpen && !this.inSegment && this.sinceTurnSpeech >= this.endSilenceWindows) {
+    if (this.inSegment || this.sinceTurnSpeech < this.endSilenceWindows) return events;
+    if (this.held && this.sinceTurnSpeech < this.holdSilenceWindows) {
+      if (!this.holding) events.push({ kind: "turn_held" });
+      this.holding = true;
+    } else {
       this.turnOpen = false;
-      events.push({ kind: "turn_end" });
+      this.held = this.holding = false;
+      events.push({ kind: "turn_end", silenceMs: this.sinceTurnSpeech * WINDOW_MS });
     }
     return events;
   }
@@ -102,6 +144,9 @@ export class Endpointer {
       this.turnOpen = true;
       events.push({ kind: "speech_confirmed" });
     }
-    if (this.confirmed) this.sinceTurnSpeech = 0;
+    if (this.confirmed) {
+      this.sinceTurnSpeech = 0;
+      this.held = this.holding = false;
+    }
   }
 }
