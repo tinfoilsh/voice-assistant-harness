@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/tinfoilsh/confidential-voice-harness/internal/voice"
+	"github.com/tinfoilsh/voice-assistant-harness/internal/voice"
 )
 
 const (

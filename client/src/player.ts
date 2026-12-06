@@ -1,0 +1,121 @@
+import { OUTPUT_SAMPLE_RATE } from "./protocol.js";
+import { PLAYER_PROCESSOR, PLAYER_WORKLET, addWorklet } from "./worklets.js";
+
+/** How long a flush waits for the audio thread before using the last report. */
+const FLUSH_WAIT_MS = 300;
+
+export interface PlayerHandlers {
+  /** The first sample of a reply was rendered. */
+  onStarted: (reply: number, played: number) => void;
+  /** Samples rendered so far, about ten times a second. */
+  onProgress: (reply: number, played: number) => void;
+  /** Every sample of a reply that ended was rendered. */
+  onDrained: (reply: number, played: number) => void;
+  /** The sample marked with `mark` was rendered. */
+  onMark?: (reply: number, sample: number) => void;
+  /** Playback ran out of audio before the reply ended, or picked up again. */
+  onStall?: (reply: number, stalled: boolean) => void;
+}
+
+interface PlayerMessage {
+  type: "started" | "progress" | "drained" | "underrun" | "resumed" | "mark" | "flushed";
+  num: number;
+  played: number;
+  sample?: number;
+}
+
+/**
+ * Plays one reply at a time through a jitter buffer. The samples it reports
+ * as played were rendered by the audio thread, not merely scheduled.
+ */
+export class Player {
+  readonly context: AudioContext;
+  readonly output: AudioWorkletNode;
+  private readonly prebufferMs: number;
+  private reply = 0;
+  private played = 0;
+  private flushes: { reply: number; resolve: (played: number) => void }[] = [];
+
+  private constructor(context: AudioContext, output: AudioWorkletNode, prebufferMs: number, handlers: PlayerHandlers) {
+    this.context = context;
+    this.output = output;
+    this.prebufferMs = prebufferMs;
+    output.port.onmessage = (event: MessageEvent) => {
+      const data = event.data as PlayerMessage;
+      if (data.type === "flushed") {
+        for (const flush of this.flushes.filter((waiting) => waiting.reply === data.num)) flush.resolve(data.played);
+        return;
+      }
+      if (data.num !== this.reply) return;
+      this.played = data.played;
+      if (data.type === "started") handlers.onStarted(data.num, data.played);
+      else if (data.type === "progress") handlers.onProgress(data.num, data.played);
+      else if (data.type === "drained") handlers.onDrained(data.num, data.played);
+      else if (data.type === "mark") handlers.onMark?.(data.num, data.sample ?? 0);
+      else handlers.onStall?.(data.num, data.type === "underrun");
+    };
+  }
+
+  static async create(handlers: PlayerHandlers, prebufferMs = 200): Promise<Player> {
+    let context: AudioContext;
+    try {
+      context = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE, latencyHint: "interactive" });
+    } catch {
+      context = new AudioContext({ latencyHint: "interactive" });
+    }
+    await addWorklet(context, PLAYER_WORKLET);
+    const output = new AudioWorkletNode(context, PLAYER_PROCESSOR, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+    output.connect(context.destination);
+    return new Player(context, output, prebufferMs, handlers);
+  }
+
+  /** Whether the browser lets the page play audio yet. */
+  get running(): boolean {
+    return this.context.state === "running";
+  }
+
+  /** Starts a reply and returns the number that names it. */
+  begin(): number {
+    this.reply++;
+    this.played = 0;
+    this.output.port.postMessage({ type: "begin", num: this.reply, sourceRate: OUTPUT_SAMPLE_RATE, prebufferMs: this.prebufferMs });
+    return this.reply;
+  }
+
+  push(reply: number, pcm: Int16Array): void {
+    const copy = pcm.slice().buffer;
+    this.output.port.postMessage({ type: "audio", num: reply, pcm: copy }, [copy]);
+  }
+
+  /** Asks to be told when `sample` of the reply has been rendered. */
+  mark(reply: number, sample: number): void {
+    this.output.port.postMessage({ type: "mark", num: reply, sample });
+  }
+
+  /** No more audio follows for the reply. */
+  end(reply: number): void {
+    this.output.port.postMessage({ type: "end", num: reply });
+  }
+
+  /** Stops the reply at once and resolves with the samples that were rendered. */
+  flush(reply: number): Promise<number> {
+    if (!this.running) return Promise.resolve(reply === this.reply ? this.played : 0);
+    return new Promise((resolve) => {
+      const waiting = {
+        reply,
+        resolve: (played: number) => {
+          this.flushes = this.flushes.filter((other) => other !== waiting);
+          clearTimeout(timer);
+          resolve(played);
+        },
+      };
+      const timer = setTimeout(() => waiting.resolve(reply === this.reply ? this.played : 0), FLUSH_WAIT_MS);
+      this.flushes.push(waiting);
+      this.output.port.postMessage({ type: "flush", num: reply });
+    });
+  }
+
+  async close(): Promise<void> {
+    await this.context.close();
+  }
+}

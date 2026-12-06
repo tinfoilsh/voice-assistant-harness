@@ -1,4 +1,4 @@
-module github.com/tinfoilsh/confidential-voice-harness
+module github.com/tinfoilsh/voice-assistant-harness
 
 go 1.27.4
 

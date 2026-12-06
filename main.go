@@ -1,4 +1,4 @@
-// Command confidential-voice-harness serves spoken conversations from inside
+// Command voice-assistant-harness serves spoken conversations from inside
 // an enclave: it turns a caller's speech into a reply that is spoken back,
 // using model services it reaches through the attested inference router.
 package main
@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tinfoilsh/confidential-voice-harness/internal/api"
-	"github.com/tinfoilsh/confidential-voice-harness/internal/upstream"
+	"github.com/tinfoilsh/voice-assistant-harness/internal/api"
+	"github.com/tinfoilsh/voice-assistant-harness/internal/upstream"
 )
 
 const (

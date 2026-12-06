@@ -1,0 +1,82 @@
+/** Rate of the mono 16-bit PCM a client sends. */
+export const INPUT_SAMPLE_RATE = 16000;
+/** Rate of the mono 16-bit PCM a client plays. */
+export const OUTPUT_SAMPLE_RATE = 24000;
+
+/** One entry of a conversation, in the chat completions format. */
+export interface Message {
+  role: string;
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ToolCall {
+  id: string;
+  type: string;
+  function: { name: string; arguments: string };
+}
+
+/** What a client chooses for its session. */
+export interface Config {
+  instructions: string;
+  model: string;
+  reasoning_effort: string;
+  transcriber: string;
+  speech_model: string;
+  voice: string;
+  speed: number;
+  /** Function definitions in the chat completions format. */
+  tools: unknown[] | null;
+}
+
+/** Changes the settings it names; `messages` replaces the conversation so far. */
+export type ConfigUpdate = Partial<Config> & { messages?: Message[] };
+
+export type ClientEvent =
+  | { type: "session.update"; session: ConfigUpdate }
+  | { type: "audio"; audio: string }
+  | { type: "segment.end"; discard?: boolean }
+  | { type: "turn.end" }
+  | { type: "text"; text: string }
+  | { type: "response.cancel"; response: string; played_samples?: number; reason?: "stop" | "barge_in" }
+  | { type: "playback"; response: string; played_samples: number; started?: boolean; drained?: boolean; stopped?: boolean }
+  | { type: "tool.result"; call: string; output: string };
+
+/** How a reply ended and what of it the caller heard. */
+export interface Summary {
+  status: "completed" | "interrupted" | "error";
+  reason: string;
+  text_generated: string;
+  text_heard: string;
+  heard_all: boolean;
+  heard_text_is_estimate: boolean;
+  position_source: string;
+  played_samples: number;
+  audio_samples: number;
+  onset_sample: number | null;
+  tool_calls: string[] | null;
+  config: Config;
+  reasoning_tokens: number;
+  timings_ms: Record<string, number>;
+}
+
+export type ServerEvent =
+  | { type: "session.ready"; session: string; config: Config }
+  | { type: "session.updated"; config: Config }
+  | { type: "recognizer"; state: "connecting" | "ready" | "error"; message?: string }
+  | { type: "transcript.partial"; turn: number; text: string }
+  | { type: "transcript.final"; turn?: number; text: string; source: "spoken" | "typed" }
+  | { type: "turn.dropped"; turn: number; reason: string }
+  | { type: "response.start"; response: string; config: Config; turn?: number; merged?: boolean }
+  | { type: "response.reasoning"; response: string; delta: string }
+  | { type: "response.text"; response: string; delta: string }
+  | { type: "tool.call"; response: string; call: ToolCall }
+  | { type: "audio"; response: string; audio: string; first_sample?: number }
+  | { type: "audio.onset"; response: string; sample: number }
+  | { type: "audio.end"; response: string; samples: number }
+  | { type: "playback.stop"; response: string }
+  | { type: "response.done"; response: string; done: Summary }
+  | { type: "history"; messages?: Message[]; reason: string }
+  | { type: "notice"; message: string }
+  | { type: "error"; scope: string; message: string; turn?: number };

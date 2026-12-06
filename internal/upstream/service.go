@@ -13,7 +13,7 @@ import (
 
 	tinfoil "github.com/tinfoilsh/tinfoil-go"
 
-	"github.com/tinfoilsh/confidential-voice-harness/internal/voice"
+	"github.com/tinfoilsh/voice-assistant-harness/internal/voice"
 )
 
 const (

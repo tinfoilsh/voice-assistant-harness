@@ -1,8 +1,8 @@
-# Confidential Voice Harness
+# Voice Assistant Harness
 
 The voice harness is an enclave that runs a spoken conversation for any front end. A client sends the caller's speech and plays what comes back; the harness transcribes the speech, asks the language model, splits the reply into sentences, has them spoken, and keeps the conversation as the caller actually heard it. It reaches the three model services through Tinfoil's attested inference router with the caller's own credential.
 
-The page, the microphone, speech detection and playback stay with the client. What a caller says and hears is plaintext only in the client and in enclaves. The harness logs no speech, text or credential, writes nothing to disk, and holds a conversation in memory only until its session ends.
+The page, the microphone, speech detection and playback stay with the client; [client](client) holds a browser library for them and a demo page. What a caller says and hears is plaintext only in the client and in enclaves. The harness logs no speech, text or credential, writes nothing to disk, and holds a conversation in memory only until its session ends.
 
 ## API
 

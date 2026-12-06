@@ -21,7 +21,7 @@ concurrency:
   group: tinfoil-container-release-${{ inputs.version }}
 
 env:
-  IMAGE: ghcr.io/tinfoilsh/confidential-voice-harness
+  IMAGE: ghcr.io/tinfoilsh/voice-assistant-harness
 
 jobs:
   build:

@@ -30,7 +30,7 @@ networks:
 
 containers:
   - name: voice
-    image: "ghcr.io/tinfoilsh/confidential-voice-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    image: "ghcr.io/tinfoilsh/voice-assistant-harness@sha256:0000000000000000000000000000000000000000000000000000000000000000"
     networks: [upstream]
     env:
       - TINFOIL_ROUTER_ENCLAVE: inference.tinfoil.sh

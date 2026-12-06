@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice harness demo</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Voice harness demo <span class="sub" id="where"></span></h1>
+  <div class="pills">
+    <div class="pill" id="pill-conn" data-state="pending"><b>Session</b><span>starting…</span></div>
+    <div class="pill" id="pill-asr" data-state="pending"><b>Recognizer</b><span>unknown</span></div>
+    <div class="pill" id="pill-mic" data-state="idle"><b>Microphone</b><span>off</span></div>
+    <div class="pill" id="pill-turn" data-state="idle"><b>Conversation</b><span>idle</span></div>
+  </div>
+</header>
+
+<div id="banner" hidden></div>
+
+<main>
+  <section id="left">
+    <div class="controls">
+      <button id="btn-mic" class="primary">Start microphone</button>
+      <button id="btn-stop" disabled>Stop response</button>
+      <div class="meter" title="Microphone level"><div id="meter-bar"></div></div>
+      <span id="headline">Opening a session…</span>
+    </div>
+    <div class="controls small">
+      <label>Voice model <select id="sel-tts"></select></label>
+      <label>Voice <select id="sel-voice"></select></label>
+      <label title="How fast replies are spoken. The pitch stays the same. Applies from the next reply.">Speed
+        <input type="range" id="rng-speed" min="0.5" max="2" step="0.05" value="1">
+        <output id="speed-value" for="rng-speed">1.00×</output>
+      </label>
+      <label title="How much the model thinks before it answers. Thinking is shown here but not spoken, and it delays the reply. Applies from the next reply.">Thinking
+        <select id="sel-think"></select>
+      </label>
+      <label title="Whether your voice interrupts the assistant while it is speaking">Talk-over
+        <select id="sel-barge">
+          <option value="speech">interrupts the assistant</option>
+          <option value="off">ignored while it speaks</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+      <button id="btn-reset">New conversation</button>
+    </div>
+    <div id="conversation" aria-live="polite"></div>
+    <form id="form-text" class="controls small">
+      <input id="inp-text" type="text" placeholder="Or type a message" autocomplete="off">
+      <button>Send</button>
+    </form>
+    <details id="replay">
+      <summary>Replay a recording (repeatable input without a microphone)</summary>
+      <div class="controls small">
+        <input id="inp-wav" type="file" accept=".wav,audio/wav">
+      </div>
+      <p class="note">Replay sends the file through the same capture and speech detection path as the microphone, in real time.
+        It does not test the microphone, speakers or echo cancellation.</p>
+    </details>
+  </section>
+
+  <section id="right">
+    <h2>Replies <span class="sub">this browser's clock, ms</span></h2>
+    <div class="scroll"><table id="metrics">
+      <thead><tr>
+        <th>reply</th><th>voice</th><th>status</th>
+        <th title="From the end of your speech, as this page detected it, to the first audio reaching the page. Typed turns count from the reply's start.">speech end → first audio</th>
+        <th title="…to the audio thread rendering the first sample">→ playback started</th>
+        <th>played / audio</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p class="note">Times are taken in this page. They are not measurements at your ears, and they leave out the microphone's input latency.</p>
+    <h2>Event log</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script type="module" src="/main.ts"></script>
+</body>
+</html>
