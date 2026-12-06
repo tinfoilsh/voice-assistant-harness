@@ -601,6 +601,6 @@ func (s *Session) finish(r *reply, status, reason string, played int, source str
 	summary.TimingsMS, summary.Speech = maps.Clone(r.timings), slices.Clone(r.speech)
 	history := slices.Clone(s.history)
 	s.mu.Unlock()
-	s.emit(ServerEvent{Type: ServerResponseDone, Response: r.id, Done: summary})
 	s.emit(ServerEvent{Type: ServerHistory, Messages: history, Reason: "response " + status})
+	s.emit(ServerEvent{Type: ServerResponseDone, Response: r.id, Done: summary})
 }

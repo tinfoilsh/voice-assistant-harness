@@ -247,8 +247,8 @@ func played(response string, samples int) voice.ClientEvent {
 	return voice.ClientEvent{Type: voice.ClientPlayback, Response: response, PlayedSamples: &samples, Started: true, Drained: true}
 }
 
-// turn speaks one turn and returns once its reply was heard.
-func (c *call) turn() {
+// turn speaks one turn and returns the conversation once its reply was heard.
+func (c *call) turn() []voice.Message {
 	c.t.Helper()
 	c.send(voice.ClientEvent{Type: voice.ClientAudio, Audio: make([]byte, 640)})
 	c.send(voice.ClientEvent{Type: voice.ClientTurnEnd})
@@ -261,9 +261,11 @@ func (c *call) turn() {
 	}
 	end := c.await(voice.ServerAudioEnd)
 	c.send(played(started.Response, *end.Samples))
+	history := c.await(voice.ServerHistory)
 	if done := c.await(voice.ServerResponseDone); done.Done.Status != voice.StatusCompleted || done.Done.TextHeard != replyWords {
 		c.t.Fatalf("reply ended as %+v", done.Done)
 	}
+	return history.Messages
 }
 
 func TestSpokenTurnsWithTheCredentialInTheChannel(t *testing.T) {
@@ -272,9 +274,8 @@ func TestSpokenTurnsWithTheCredentialInTheChannel(t *testing.T) {
 	c := h.open(nil)
 	c.send(start(firstKey, &voice.ConfigUpdate{Speed: &speed}))
 	c.await(voice.ServerSessionReady)
-	c.turn()
-	if history := c.await(voice.ServerHistory); len(history.Messages) != 2 || *history.Messages[1].Content != replyWords {
-		t.Fatalf("history %+v", history.Messages)
+	if history := c.turn(); len(history) != 2 || *history[1].Content != replyWords {
+		t.Fatalf("history %+v", history)
 	}
 	// A new credential replaces the first without touching the settings.
 	c.send(start(secondKey, nil))
