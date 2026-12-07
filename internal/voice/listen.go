@@ -33,10 +33,12 @@ type ear struct {
 	// so that its first sounds are not lost.
 	padding [][]byte
 	padded  int
-	// position counts the windows heard, and segmentAt is where the segment
-	// under way starts with its padding.
+	// position counts the windows of audio the client sent. segmentAt is
+	// where the segment under way starts with its padding, and spoken where
+	// its speech ends so far.
 	position  int
 	segmentAt int
+	spoken    int
 	// sending: the segment under way goes to the recognizer.
 	sending bool
 	// last is when the latest window was heard, and idle fires when no audio
@@ -132,7 +134,9 @@ func (s *Session) quiet() {
 // held.
 func (s *Session) heard(probability float32, window []byte) {
 	hear := &s.ear
-	hear.position++
+	if window != nil {
+		hear.position++
+	}
 	s.mu.Lock()
 	r := s.reply
 	running := r != nil && r.status == statusRunning
@@ -147,6 +151,9 @@ func (s *Session) heard(probability float32, window []byte) {
 		return
 	}
 	events := hear.points.feed(probability)
+	if hear.points.inSegment && hear.points.silent == 0 {
+		hear.spoken = hear.position
+	}
 	if slices.Contains(events, segmentStart) {
 		hear.sending = true
 		hear.segmentAt = hear.position - 1 - len(hear.padding)
@@ -164,7 +171,7 @@ func (s *Session) heard(probability float32, window []byte) {
 			s.speechStarted(hear.segmentAt, audible && interruptions == InterruptionsIntentional, r)
 		case segmentKept:
 			hear.sending = false
-			s.speechStopped(hear.position - hear.points.silent)
+			s.speechStopped(hear.spoken)
 			s.endSegment(true)
 		case segmentDropped:
 			hear.sending = false

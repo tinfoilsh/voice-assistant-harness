@@ -95,6 +95,12 @@ func TestTurnEndsWhenTheClientStopsSendingAudio(t *testing.T) {
 		if done := c.playAll(1); done.Status != StatusCompleted {
 			t.Fatalf("reply %+v", done)
 		}
+		// The time without audio is no part of the audio the client sent.
+		c.stream(clip(t, firstSpeechEnd, wholeClip))
+		if started, stopped := c.next(ServerSpeechStarted, 2), c.next(ServerSpeechStopped, 2); !near(started.AudioStartMS, secondSpeechAt-int(prefixPadding.Milliseconds())) ||
+			!near(stopped.AudioEndMS, secondSpeechEnd) {
+			t.Fatalf("after a pause, speech from %d to %d ms", *started.AudioStartMS, *stopped.AudioEndMS)
+		}
 	})
 }
 
