@@ -487,7 +487,7 @@ func listening(t *testing.T, service *listener) voice.Upstream {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.serve))
 	t.Cleanup(server.Close)
-	router := Unverified("http://router.invalid", http.DefaultClient).WithDiarizer(server.URL + "/")
+	router := Unverified("http://router.invalid", http.DefaultClient).WithUnverifiedDiarizer(server.URL + "/")
 	return router.For(func() string { return testCredential }, func() {})
 }
 
@@ -644,6 +644,28 @@ func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
 	diarizer.Append(append(voiced(2, 60), quiet...))
 	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 60) {
 		t.Fatalf("after reconnecting: %+v", voices)
+	}
+}
+
+func TestDiarizerMovesToTheNextServiceWhenOneRefuses(t *testing.T) {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(refusing.Close)
+	service := &listener{}
+	serving := httptest.NewServer(http.HandlerFunc(service.serve))
+	t.Cleanup(serving.Close)
+	up := Unverified("http://router.invalid", http.DefaultClient).WithUnverifiedDiarizer(refusing.URL).WithUnverifiedDiarizer(serving.URL).
+		For(func() string { return testCredential }, func() {})
+	seen := newStates()
+	diarizer := up.Diarize(context.Background(), seen.report)
+	defer diarizer.Close()
+
+	seen.await(t, StateError)
+	seen.await(t, StateReady)
+	diarizer.Append(append(voiced(1, 60), quiet...))
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 60) {
+		t.Fatalf("on the second service: %+v", voices)
 	}
 }
 

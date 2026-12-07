@@ -1,6 +1,7 @@
 // Package upstream reaches the model services a conversation uses: the
-// realtime recognizer, the language model and the voice. Every request goes
-// to the attested inference router with the caller's own credential.
+// realtime recognizer, the language model, the voice and the diarizer. Every
+// request goes to an attested enclave with the caller's own credential: the
+// inference router, or for the diarizer the enclaves that serve it.
 package upstream
 
 import (
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	tinfoil "github.com/tinfoilsh/tinfoil-go"
@@ -20,6 +22,9 @@ const (
 	// routerRepo is the source repository the inference router is verified
 	// against.
 	routerRepo = "tinfoilsh/confidential-model-router"
+	// diarizerProject is the config registry project the enclaves of the
+	// diarization service are verified against.
+	diarizerProject = "tinfoil-inference/small-models"
 	// errorDetailBytes bounds how much of a service's refusal is passed on.
 	errorDetailBytes = 300
 )
@@ -28,8 +33,21 @@ const (
 type Service struct {
 	base   string
 	client *http.Client
-	// diarizer, when set, is the base URL of the diarization service.
-	diarizer string
+	// diarizers are the enclaves of the diarization service. A session's
+	// connection goes to one of them, and the next goes to the one after.
+	diarizers []*diarizerEnclave
+}
+
+// diarizerEnclave is one address of the diarization service.
+type diarizerEnclave struct {
+	base string
+	// host is the enclave to verify. It is empty for a service that is
+	// reached without attestation, which never gets a credential.
+	host string
+
+	mu sync.Mutex
+	// client is pinned to the key the enclave attested, once it has.
+	client *http.Client
 }
 
 // Attest verifies the router enclave at host and returns a service whose
@@ -48,11 +66,41 @@ func Unverified(base string, client *http.Client) *Service {
 	return &Service{base: strings.TrimRight(base, "/"), client: client}
 }
 
-// WithDiarizer adds the diarization service at base. It is reached without
-// attestation, and receives a session's audio and nothing of its caller.
-func (s *Service) WithDiarizer(base string) *Service {
-	s.diarizer = strings.TrimRight(base, "/")
+// WithDiarizers adds the diarization service at hosts, enclaves that serve it.
+// Each is verified when a session first connects to it, and gets the session's
+// audio with the caller's credential.
+func (s *Service) WithDiarizers(hosts ...string) *Service {
+	for _, host := range hosts {
+		s.diarizers = append(s.diarizers, &diarizerEnclave{base: "https://" + host, host: host})
+	}
 	return s
+}
+
+// WithUnverifiedDiarizer adds a diarization service at base that is reached
+// without attestation and without the caller's credential, for tests and
+// local development.
+func (s *Service) WithUnverifiedDiarizer(base string) *Service {
+	s.diarizers = append(s.diarizers, &diarizerEnclave{base: strings.TrimRight(base, "/")})
+	return s
+}
+
+// verified returns the client that reaches the enclave, verifying it first
+// when it has not been. The client verifies again by itself when the enclave's
+// key changes.
+func (e *diarizerEnclave) verified(ctx context.Context) (*http.Client, error) {
+	if e.host == "" {
+		return http.DefaultClient, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.client == nil {
+		verified, err := tinfoil.NewEnclaveHTTPClient(ctx, e.host, tinfoil.ProjectPin{Project: diarizerProject}, &tinfoil.EnclaveOptions{Transport: tinfoil.TLS{}})
+		if err != nil {
+			return nil, err
+		}
+		e.client = verified.Client
+	}
+	return e.client, nil
 }
 
 // For returns the model services as one caller uses them. credential gives

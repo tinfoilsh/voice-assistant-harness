@@ -57,7 +57,7 @@ func main() {
 	spares, _ := strconv.Atoi(os.Getenv("VOICE_SPARE_WORKERS"))
 	addr := flag.String("addr", cmp.Or(os.Getenv("VOICE_ADDR"), defaultAddr), "listen address; the enclave's shim terminates TLS in front of it")
 	router := flag.String("router", cmp.Or(os.Getenv("TINFOIL_ROUTER_ENCLAVE"), defaultRouter), "host of the inference router enclave")
-	diarizer := flag.String("diarizer", os.Getenv("VOICE_DIARIZER_URL"), "URL of a diarization service; it is not attested and receives the audio of the sessions that ask for speakers")
+	diarizers := flag.String("diarizers", os.Getenv("VOICE_DIARIZER_ENCLAVES"), "hosts of the enclaves that serve diarization, separated by commas; each is verified and gets the audio of the sessions that ask for speakers")
 	keyFile := flag.String("key", cmp.Or(os.Getenv("VOICE_KEY_FILE"), defaultKey), "X25519 private key of the callers' channels, endorsed by the enclave's attestation")
 	limit := flag.Int("max-sessions", cmp.Or(sessions, defaultSessions), "sessions served at once, each in a process of its own")
 	spare := flag.Int("spare-workers", cmp.Or(spares, defaultSpare), "workers kept ready for the next callers")
@@ -78,7 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 	signalled, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	callers := front.New(key, front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes()), *diarizer), *limit, *spare)
+	callers := front.New(key, front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes()), *diarizers), *limit, *spare)
 	go callers.Run(signalled)
 
 	// Sessions end with the base context, so shutdown does not wait for them.
@@ -90,7 +90,7 @@ func main() {
 	}
 	context.AfterFunc(signalled, func() { server.Shutdown(context.Background()) })
 
-	slog.Info("listening", "addr", *addr, "router", *router, "diarizer", *diarizer, "max_sessions", *limit, "spare_workers", *spare)
+	slog.Info("listening", "addr", *addr, "router", *router, "diarizers", *diarizers, "max_sessions", *limit, "spare_workers", *spare)
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		slog.Error("serve", "error", err)
 		os.Exit(1)

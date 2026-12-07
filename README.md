@@ -14,7 +14,7 @@ The first event is `session.update` with the session's settings and a `credentia
 
 With the `gate` setting on, the session answers only the spoken turns meant for the assistant. A decision model judges each turn while the reply is already being written; the reply is held until the verdict and dropped unseen when the turn was not for the assistant (`turn.passed`). Such a turn stays in the conversation as speech the assistant heard.
 
-With the `diarize` setting on, each spoken turn names who spoke in it, as "Speaker 1", "Speaker 2", in the order the voices were first heard: in `transcript.final` and at the start of the turn's line in the conversation. The session's audio goes to a diarization service, which the enclave reaches at `VOICE_DIARIZER_URL` (`-diarizer`). That service is not attested and receives the audio only, never a caller's credential; without it the setting stays off.
+With the `diarize` setting on, each spoken turn names who spoke in it, as "Speaker 1", "Speaker 2", in the order the voices were first heard: in `transcript.final` and at the start of the turn's line in the conversation. The session's audio goes to the diarization service of the small-models enclaves, whose hosts are listed in `VOICE_DIARIZER_ENCLAVES` (`-diarizers`, separated by commas). A worker verifies such an enclave against the config registry project `tinfoil-inference/small-models` before it connects, and sends the caller's credential on that verified connection only. The inference router does not relay this route yet, which is why the enclaves are named. Without the list the setting stays off.
 
 ## Isolation
 
