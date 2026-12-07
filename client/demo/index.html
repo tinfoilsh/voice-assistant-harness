@@ -27,7 +27,11 @@
       <button id="btn-stop" disabled>Stop response</button>
       <div class="meter" title="Microphone level"><div id="meter-bar"></div></div>
       <span id="headline">Opening a session…</span>
+      <label id="lbl-group" class="mode" hidden title="For several people around one microphone. The assistant tells the speakers apart by voice and stays silent unless a turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. It switches on the two settings for that below, which stay adjustable. In this demo the audio of the session goes to a diarization model in a debug enclave that is not attested.">
+        <input type="checkbox" id="chk-group"> Group mode
+      </label>
     </div>
+    <div id="speakers" class="controls small" hidden></div>
     <div class="controls small">
       <label>Voice model <select id="sel-tts"></select></label>
       <label>Voice <select id="sel-voice"></select></label>

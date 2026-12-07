@@ -81,6 +81,10 @@ let lastSpeechEnd = 0;
 let partialBubble: HTMLElement | undefined;
 /** The bubble of each spoken turn, to mark what the gate decided about it. */
 const turnBubbles = new Map<number, HTMLElement>();
+/** The turns each speaker took part in, by the speaker's number. */
+const speakerTurns = new Map<number, number>();
+/** The diarizer is being connected: its next connection numbers the speakers anew. */
+let diarizerConnecting = false;
 const replies = new Map<string, ReplyView>();
 const va = {
   events: [] as (ServerEvent & { at: number })[],
@@ -156,8 +160,9 @@ function showSettings(config: Config) {
   $<HTMLInputElement>("num-gate").value = String(config.gate_threshold);
   $<HTMLInputElement>("num-context").value = String(config.gate_context);
   // A service from before the setting does not report it.
-  $("lbl-diarize").hidden = config.diarize === undefined;
+  $("lbl-diarize").hidden = $("lbl-group").hidden = config.diarize === undefined;
   $<HTMLInputElement>("chk-diarize").checked = Boolean(config.diarize);
+  $<HTMLInputElement>("chk-group").checked = config.gate && Boolean(config.diarize);
   settings = {
     speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort,
     gate: config.gate, name: config.name, gate_threshold: config.gate_threshold, gate_context: config.gate_context,
@@ -169,6 +174,27 @@ function showSettings(config: Config) {
 function speakerNames(speakers: number[]) {
   if (speakers.length === 1) return `Speaker ${speakers[0]}`;
   return `Speakers ${speakers.slice(0, -1).join(", ")} and ${speakers.at(-1)}`;
+}
+
+function speakerChip(speaker: number, text: string) {
+  const chip = document.createElement("span");
+  chip.className = "who";
+  chip.style.setProperty("--speaker", String(speaker));
+  chip.textContent = text;
+  return chip;
+}
+
+/** Lists the speakers heard so far, each with the turns it took part in. */
+function showSpeakers() {
+  const heard = [...speakerTurns].sort(([one], [other]) => one - other);
+  $("speakers").hidden = heard.length === 0;
+  $("speakers").replaceChildren("Heard so far:", ...heard.map(([speaker, turns]) =>
+    speakerChip(speaker, `Speaker ${speaker} · ${turns} ${turns === 1 ? "turn" : "turns"}`)));
+}
+
+function forgetSpeakers() {
+  speakerTurns.clear();
+  showSpeakers();
 }
 
 function verdict(probability?: number) {
@@ -202,6 +228,11 @@ function onEvent(event: ServerEvent) {
     case "diarizer":
       if (event.state === "error") banner(`Speaker labels are unavailable: ${event.message ?? ""}`, "warn");
       else if (event.state === "ready" && va.state.banner.startsWith("Speaker labels")) banner("");
+      if (event.state === "ready" && diarizerConnecting && speakerTurns.size) {
+        bubble("note", "the speaker labels were connected again: the numbers start over");
+        forgetSpeakers();
+      }
+      diarizerConnecting = event.state === "connecting";
       break;
     case "transcript.partial":
       partialBubble ??= bubble("user partial", "");
@@ -216,11 +247,9 @@ function onEvent(event: ServerEvent) {
       el.className = "msg user";
       el.textContent = event.text;
       if (event.speakers?.length) {
-        const who = document.createElement("span");
-        who.className = "who";
-        who.style.setProperty("--speaker", String(event.speakers[0]));
-        who.textContent = speakerNames(event.speakers);
-        el.prepend(who);
+        el.prepend(speakerChip(event.speakers[0]!, speakerNames(event.speakers)));
+        for (const speaker of event.speakers) speakerTurns.set(speaker, (speakerTurns.get(speaker) ?? 0) + 1);
+        showSpeakers();
       }
       partialBubble = undefined;
       if (event.turn) turnBubbles.set(event.turn, el);
@@ -514,6 +543,7 @@ $("btn-stop").onclick = () => void assistant?.stop();
 $("btn-reset").onclick = async () => {
   history = [];
   turnBubbles.clear();
+  forgetSpeakers();
   $("conversation").replaceChildren();
   bubble("note", "new conversation");
   const previous = assistant;
@@ -530,6 +560,10 @@ $<HTMLInputElement>("chk-gate").onchange = (event) => choose({ gate: (event.targ
 $<HTMLInputElement>("inp-name").onchange = (event) => choose({ name: (event.target as HTMLInputElement).value.trim() });
 $<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: Number((event.target as HTMLInputElement).value) });
 $<HTMLInputElement>("chk-diarize").onchange = (event) => choose({ diarize: (event.target as HTMLInputElement).checked });
+$<HTMLInputElement>("chk-group").onchange = (event) => {
+  const on = (event.target as HTMLInputElement).checked;
+  choose({ gate: on, diarize: on });
+};
 $<HTMLInputElement>("num-context").onchange = (event) => choose({ gate_context: Number((event.target as HTMLInputElement).value) });
 $<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
 $<HTMLInputElement>("chk-turn").onchange = (event) => assistant?.setTurnHold((event.target as HTMLInputElement).checked);
