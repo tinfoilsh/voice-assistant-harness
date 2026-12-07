@@ -227,7 +227,6 @@ function verdict(judgment?: Judgment): string {
 
 const SKIPPED = {
   not_addressed: "not meant for the assistant",
-  turn_continued: "the turn went on",
   not_an_interruption: "said over the reply, not meant to stop it",
 };
 /** Events that come many times a second: they are kept but not written to the log. */
@@ -308,6 +307,11 @@ function onEvent(event: ServerEvent) {
       if (spoken?.item === event.item_id) spoken = undefined;
       const el = turnBubbles.get(event.item_id);
       if (!el) break;
+      if (event.reason === "turn_continued") {
+        // The words are answered with the ones that followed.
+        addTag(el, `the turn went on${verdict(event.judgment)}`);
+        break;
+      }
       el.classList.add("passed");
       addTag(el, `heard, not answered: ${SKIPPED[event.reason]}${verdict(event.judgment)}`);
       break;
