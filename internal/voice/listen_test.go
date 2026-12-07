@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -172,14 +173,14 @@ func TestWithInterruptionsOffTheMicrophoneIsIgnoredDuringAReply(t *testing.T) {
 }
 
 // meant is a decision model that finds words said over a reply meant to stop
-// it with the probability it is given.
-func meant(interruption float64) func(context.Context, DecisionRequest) (map[string]float64, error) {
+// it once they hold the word it is given, and never without one.
+func meant(word string) func(context.Context, DecisionRequest) (map[string]float64, error) {
 	return func(_ context.Context, request DecisionRequest) (map[string]float64, error) {
 		answers := map[string]float64{}
 		for _, question := range request.Questions {
 			answers[question.Name] = testYes
-			if question.Name == questionInterruption {
-				answers[question.Name] = interruption
+			if question.Name == questionInterruption && (word == "" || !strings.HasSuffix(request.Input, word)) {
+				answers[question.Name] = testNo
 			}
 		}
 		return answers, nil
@@ -190,19 +191,22 @@ const onlyMeant = `{"interruptions":"intentional"}`
 
 func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		up := &stubUpstream{decide: meant(testNo), transcripts: []string{"uh huh yeah"}}
+		up := &stubUpstream{decide: meant(""), transcripts: []string{"uh huh yeah"}}
 		c, response := talking(t, up, onlyMeant)
 		c.stream(clip(t, 0, 1200))
 		synctest.Wait()
 		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputClear) != 0 || len(up.judged()) != 1 {
 			t.Fatalf("before any word: %v, %d verdicts", c.types(), len(up.judged()))
 		}
+		// The words are judged as they come.
 		up.transcriber.partial(" uh")
+		synctest.Wait()
 		up.transcriber.partial(" huh")
 		synctest.Wait()
 		judged := up.judged()
-		want := "(assistant, speaking now): Once upon a time there was a lighthouse keeper.\n" + latestLine + "uh huh"
-		if len(judged) != 2 || judged[1].Questions[0].Name != questionInterruption || !hasSuffix(judged[1].Input, want) {
+		want := "(assistant, speaking now): Once upon a time there was a lighthouse keeper.\n" + latestLine + "uh"
+		if len(judged) != 3 || judged[1].Questions[0].Name != questionInterruption || !strings.HasSuffix(judged[1].Input, want) ||
+			!strings.HasSuffix(judged[2].Input, want+" huh") {
 			t.Fatalf("the decision model read %+v", judged)
 		}
 		c.stream(clip(t, 1200, firstSpeechEnd))
@@ -227,19 +231,15 @@ func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
 	})
 }
 
-func hasSuffix(text, suffix string) bool {
-	return len(text) >= len(suffix) && text[len(text)-len(suffix):] == suffix
-}
-
 func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		up := &stubUpstream{decide: meant(testYes), transcripts: []string{"wait stop"}, turns: []stubTurn{{text: "Stopping."}}}
+		up := &stubUpstream{decide: meant("stop"), transcripts: []string{"well stop"}, turns: []stubTurn{{text: "Stopping."}}}
 		c, response := talking(t, up, onlyMeant)
 		c.stream(clip(t, 0, 1200))
-		up.transcriber.partial(" wait")
+		up.transcriber.partial(" well")
 		synctest.Wait()
 		if c.count(ServerOutputClear) != 0 {
-			t.Fatalf("one word was judged: %v", c.types())
+			t.Fatalf("a word that was not meant to stop the reply did: %v", c.types())
 		}
 		up.transcriber.partial(" stop")
 		c.wait(ServerOutputClear, 1, response)
@@ -258,16 +258,18 @@ func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
 
 func TestSpeechWithoutAVerdictOnItsWordsStopsTheReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		up := &stubUpstream{decide: meant(testNo)}
+		up := &stubUpstream{decide: meant("")}
 		c, response := talking(t, up, onlyMeant)
-		// No word comes from the recognizer for a second and a half of
-		// speech.
-		c.stream(clip(t, 0, 1700))
+		// Someone talks on and on, and no word comes from the recognizer.
+		talk := clip(t, 400, 1800)
+		c.stream(clip(t, 0, 400))
+		c.stream(talk)
+		c.stream(talk)
 		synctest.Wait()
 		if c.count(ServerOutputClear) != 0 {
-			t.Fatalf("after 1.4 s of speech: %v", c.types())
+			t.Fatalf("after 2.8 s of speech: %v", c.types())
 		}
-		c.stream(clip(t, 1700, firstSpeechEnd))
+		c.stream(talk)
 		c.wait(ServerOutputClear, 1, response)
 	})
 }

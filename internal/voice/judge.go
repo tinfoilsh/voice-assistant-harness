@@ -21,7 +21,7 @@ const (
 	completeThreshold     = 0.5
 	interruptionThreshold = 0.5
 	// Speech over a reply is judged again every judgeEveryWords words.
-	judgeEveryWords = 2
+	judgeEveryWords = 1
 
 	questionAddressed    = "addressed"
 	questionComplete     = "complete"
@@ -29,6 +29,7 @@ const (
 
 	roomHeader    = "A voice assistant named %s is listening to people in a room. Transcript, oldest first:"
 	talkHeader    = "Someone is talking with a voice assistant named %s. Transcript, oldest first:"
+	overHeader    = "A voice assistant named %s is speaking to someone; other people may be in the room. Transcript, oldest first:"
 	assistantLine = "%s (assistant): %s"
 	speakingLine  = "%s (assistant, speaking now): %s"
 	latestLine    = ">>> "
@@ -47,11 +48,13 @@ const (
 		"or short answer, also a brief one such as yes, no, thanks or stop. The line comes from speech recognition: " +
 		"words can be wrong, and its punctuation does not show whether the speaker had finished."
 	interruptionQuestion = "While the voice assistant %[1]s was speaking, someone said the latest line (marked >>>). " +
-		"Does that person want %[1]s to stop talking or to listen to them: do they object, correct it, ask it " +
-		"something, give it an instruction, or say stop or wait? Answer no when the line only shows that they are " +
-		"listening, such as uh-huh, right, okay, I see or a laugh, when it is said to another person in the room, " +
-		"and when it repeats what %[1]s is saying at that moment, which is the microphone picking up %[1]s's own " +
-		"voice. The line comes from speech recognition and may hold only the first words of what is being said."
+		"Is that line said to %[1]s, so that %[1]s should stop talking and listen? Answer yes when it tells " +
+		"%[1]s to stop or wait, objects to or corrects what it says, gives it an instruction, or asks a question " +
+		"or announces one that an assistant would answer. Answer no when the line is said to another person in " +
+		"the room: it calls them by name, or it is about their own doings; when it only shows that the speaker " +
+		"is listening, such as uh-huh, right, okay, I see, a short comment or a laugh; and when it repeats words " +
+		"%[1]s is saying at that moment, which is the microphone picking up %[1]s's own voice. The line comes " +
+		"from speech recognition and may hold only the first words of what is being said."
 
 	// roomInstructions follow a session's instructions while it answers only
 	// what is meant for the assistant. Without a diarizer they say so with
@@ -198,7 +201,7 @@ func (s *Session) interruption(r *reply, said string) *Judgment {
 	ctx, cancel := context.WithTimeout(r.ctx, judgeWait)
 	defer cancel()
 	answers, err := s.up.Decide(ctx, DecisionRequest{
-		Model: decisionModel, Input: transcript(talkHeader, name, items, strings.Join(speaking, " "), said),
+		Model: decisionModel, Input: transcript(overHeader, name, items, strings.Join(speaking, " "), said),
 		Questions: []Question{{Name: questionInterruption, Instructions: fmt.Sprintf(interruptionQuestion, name)}},
 	})
 	if err != nil {

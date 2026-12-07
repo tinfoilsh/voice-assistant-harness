@@ -13,8 +13,9 @@ const (
 	// played; an echo of the reply is often shorter.
 	bargeInSpeech = 280 * time.Millisecond
 	// unjudgedSpeech is the speech that stops a reply when only speech meant
-	// to interrupt may, and no verdict on its words has come.
-	unjudgedSpeech = 1500 * time.Millisecond
+	// to interrupt may, and no verdict on its words has come. The recognizer
+	// gives a word about a second after it was said.
+	unjudgedSpeech = 3 * time.Second
 	// A client that stops sending audio is heard as silence from idleAfter
 	// on, so that the turn under way ends.
 	idleAfter = 400 * time.Millisecond
