@@ -27,7 +27,7 @@
       <button id="btn-stop" disabled>Stop response</button>
       <div class="meter" title="Microphone level"><div id="meter-bar"></div></div>
       <span id="headline">Opening a session…</span>
-      <label id="lbl-group" class="mode" hidden title="For several people around one microphone. The assistant tells the speakers apart by voice and stays silent unless a turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. It switches on the two settings for that below, which stay adjustable. In this demo the audio of the session goes to a diarization model in a debug enclave that is not attested.">
+      <label class="mode" title="For several people around one microphone. The assistant tells the speakers apart by voice and stays silent unless a turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. It switches on the two settings for that below, which stay adjustable.">
         <input type="checkbox" id="chk-group"> Group mode
       </label>
     </div>
@@ -42,28 +42,39 @@
       <label title="How much the model thinks before it answers. Thinking is shown here but not spoken, and it delays the reply. Applies from the next reply.">Thinking
         <select id="sel-think"></select>
       </label>
-      <label title="Whether your voice interrupts the assistant while it is speaking">Talk-over
-        <select id="sel-barge">
-          <option value="speech">interrupts the assistant</option>
-          <option value="off">ignored while it speaks</option>
+      <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+    </div>
+    <div class="controls small">
+      <label title="How the harness finds the end of your turn in the audio (audio.input.turn_detection). By the words: after a short silence a decision model reads the turn, and one that does not sound finished is given longer to go on. By silence: the pause alone decides. By hand: this page ends each turn.">A turn ends
+        <select id="sel-turns">
+          <option value="semantic_vad:auto">when its words sound finished</option>
+          <option value="semantic_vad:high">when its words sound finished, eager</option>
+          <option value="semantic_vad:low">when its words sound finished, patient</option>
+          <option value="server_vad">after a silence</option>
+          <option value="none">when I press “End turn”</option>
         </select>
       </label>
-      <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
-      <label title="An end-of-turn model in this page listens to each turn. When the silence that ends a turn has passed and the turn does not sound complete, the assistant keeps listening, until 1.5 s of silence. The event log notes each turn that was held open.">
-        <input type="checkbox" id="chk-turn" checked> wait longer when a turn sounds unfinished
+      <button id="btn-end-turn" hidden>End turn</button>
+      <label title="Which spoken turns get a reply (respond). Turns meant for it: a decision model judges each turn, and the assistant stays silent unless it is named, the turn follows up on its answer, or the request is one for an assistant. Turns it does not answer stay in the conversation. Typed messages are always answered.">The assistant answers
+        <select id="sel-respond">
+          <option value="always">every turn</option>
+          <option value="when_addressed">turns meant for it</option>
+          <option value="on_request">when I press “Answer”</option>
+        </select>
       </label>
-      <label title="A decision model judges each spoken turn, and the assistant stays silent unless the turn is meant for it: it is named, the turn follows up on its answer, or the request is one for an assistant. Turns it does not answer stay in the conversation. Typed messages are always answered.">
-        <input type="checkbox" id="chk-gate"> answer only when addressed, as
-        <input type="text" id="inp-name" size="8" maxlength="64" title="The name people call the assistant">
+      <button id="btn-respond" hidden>Answer</button>
+      <label title="What people call the assistant (assistant_name)">named
+        <input type="text" id="inp-name" size="8" maxlength="64">
       </label>
-      <label title="The assistant speaks when the decision model's probability that a turn is meant for it reaches this value.">from probability
-        <input type="number" id="num-gate" min="0.05" max="1" step="0.05">
+      <label title="What your voice does to a reply that is being played (interruptions). Speech meant to stop it: a decision model reads your words as they are recognized, so a remark to someone else or a word of agreement leaves the reply playing.">Talking over a reply
+        <select id="sel-interruptions">
+          <option value="any_speech">stops it</option>
+          <option value="intentional">stops it when meant to</option>
+          <option value="off">is ignored</option>
+        </select>
       </label>
-      <label title="How many lines said before a turn the decision model reads with it. The reply model always reads the whole conversation.">reading the last
-        <input type="number" id="num-context" min="0" max="100" step="1"> lines
-      </label>
-      <label id="lbl-diarize" hidden title="Each spoken turn is labelled with who said it, told apart by voice: Speaker 1, Speaker 2, in the order they first spoke. The reply model reads the labels too. In this demo the audio of the session goes to a diarization model in a debug enclave that is not attested.">
-        <input type="checkbox" id="chk-diarize"> tell speakers apart <span class="hint">(lab enclave, not attested)</span>
+      <label title="Each spoken turn is labelled with who said it, told apart by voice: Speaker 1, Speaker 2, in the order they first spoke (multiple_speakers). The reply model reads the labels too.">
+        <input type="checkbox" id="chk-speakers"> tell speakers apart
       </label>
       <button id="btn-reset">New conversation</button>
     </div>
@@ -87,7 +98,7 @@
     <div class="scroll"><table id="metrics">
       <thead><tr>
         <th>reply</th><th>voice</th><th>status</th>
-        <th title="From the end of your speech, as this page detected it, to the first audio reaching the page. Typed turns count from the reply's start.">speech end → first audio</th>
+        <th title="From the end of your speech, where the harness found it in the audio this page sent, to the first audio reaching the page. Typed turns count from the reply's start.">speech end → first audio</th>
         <th title="…to the audio thread rendering the first sample">→ playback started</th>
         <th>played / audio</th>
       </tr></thead>

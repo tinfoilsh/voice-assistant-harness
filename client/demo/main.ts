@@ -1,4 +1,4 @@
-import { OUTPUT_SAMPLE_RATE, SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Config, type ConfigUpdate, type EndpointEvent, type Message, type ServerEvent, type Summary, type Tool } from "tinfoil-voice";
+import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Item, type Judgment, type Response, type ServerEvent, type Session, type SessionUpdate, type Tool, type TurnDetection } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
@@ -14,6 +14,8 @@ interface ReplyView {
   id: string;
   origin: number;
   fromSpeech: boolean;
+  /** The voice and speed the reply is spoken with. */
+  voice: string;
   firstAudio?: number;
   playbackStarted?: number;
   generated: string;
@@ -33,7 +35,7 @@ interface Metric {
   audio_ms: number;
   text_heard: string;
   text_generated: string;
-  done: Summary;
+  response: Response;
 }
 
 const notes: string[] = [];
@@ -41,11 +43,9 @@ const tools: Tool[] = [
   {
     definition: {
       type: "function",
-      function: {
-        name: "get_time",
-        description: "Returns the current date and time in an IANA time zone.",
-        parameters: { type: "object", properties: { timezone: { type: "string", description: "For example Asia/Tokyo" } }, required: ["timezone"] },
-      },
+      name: "get_time",
+      description: "Returns the current date and time in an IANA time zone.",
+      parameters: { type: "object", properties: { timezone: { type: "string", description: "For example Asia/Tokyo" } }, required: ["timezone"] },
     },
     run: ({ timezone }) => ({
       timezone,
@@ -55,11 +55,9 @@ const tools: Tool[] = [
   {
     definition: {
       type: "function",
-      function: {
-        name: "save_note",
-        description: "Saves a short note for the user. Notes stay in this page.",
-        parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
-      },
+      name: "save_note",
+      description: "Saves a short note for the user. Notes stay in this page.",
+      parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     },
     run: ({ text }) => {
       notes.push(String(text));
@@ -67,27 +65,29 @@ const tools: Tool[] = [
     },
   },
   {
-    definition: { type: "function", function: { name: "list_notes", description: "Lists the user's saved notes.", parameters: { type: "object", properties: {} } } },
+    definition: { type: "function", name: "list_notes", description: "Lists the user's saved notes.", parameters: { type: "object", properties: {} } },
     run: () => ({ notes }),
   },
 ];
 
 let assistant: VoiceAssistant | undefined;
-let settings: ConfigUpdate = {};
-let history: Message[] = [];
+/** What was chosen here, for the session that follows one that ended. */
+let settings: SessionUpdate = {};
+let history: Item[] = [];
 let attempt = 0;
-/** When the speech of the turn that ended last stopped, as this page detected it. */
+/** The spoken turn that ended last and has no reply yet, and when its speech stopped on this page's clock. */
+let spoken: { item: string; speechEnd: number } | undefined;
 let lastSpeechEnd = 0;
-let partialBubble: HTMLElement | undefined;
-/** The bubble of each spoken turn, to mark what the gate decided about it. */
-const turnBubbles = new Map<number, HTMLElement>();
+/** The bubble of each spoken turn, by its item, and the words heard of it so far. */
+const turnBubbles = new Map<string, HTMLElement>();
+const partials = new Map<string, string>();
 /** The turns each speaker took part in, by the speaker's number. */
 const speakerTurns = new Map<number, number>();
 /** The diarizer is being connected: its next connection numbers the speakers anew. */
 let diarizerConnecting = false;
 const replies = new Map<string, ReplyView>();
 const va = {
-  events: [] as (ServerEvent & { at: number })[],
+  events: [] as (ServerEvent & { at: number; bytes?: number })[],
   metrics: [] as Metric[],
   state: { session: "starting", recognizer: "unknown", mic: "off", activity: "idle" as Activity, banner: "" },
   assistant: () => assistant,
@@ -147,26 +147,41 @@ function showActivity(activity: Activity) {
   }
 }
 
-function showSettings(config: Config) {
-  $<HTMLSelectElement>("sel-tts").value = config.speech_model;
+/** The choice of the "End of a turn" control that stands for a setting, and the setting for a choice. */
+function turnChoice(detection: TurnDetection | null): string {
+  if (!detection) return "none";
+  return detection.type === "server_vad" ? "server_vad" : `semantic_vad:${detection.eagerness ?? "auto"}`;
+}
+function turnDetection(choice: string): TurnDetection | null {
+  const [type, eagerness] = choice.split(":");
+  if (type === "semantic_vad") return { type, eagerness: eagerness as "low" | "medium" | "high" | "auto" };
+  return type === "server_vad" ? { type } : null;
+}
+
+function showSettings(session: Session) {
+  const { input, output } = session.audio;
+  $<HTMLSelectElement>("sel-tts").value = output.model;
   const voices = $<HTMLSelectElement>("sel-voice");
-  voices.replaceChildren(...(VOICES[config.speech_model] ?? [config.voice]).map((voice) => new Option(voice, voice)));
-  voices.value = config.voice;
-  $<HTMLInputElement>("rng-speed").value = String(config.speed);
-  $("speed-value").textContent = `${config.speed.toFixed(2)}×`;
-  $<HTMLSelectElement>("sel-think").value = config.reasoning_effort;
-  $<HTMLInputElement>("chk-gate").checked = config.gate;
-  $<HTMLInputElement>("inp-name").value = config.name;
-  $<HTMLInputElement>("num-gate").value = String(config.gate_threshold);
-  $<HTMLInputElement>("num-context").value = String(config.gate_context);
-  // A service from before the setting does not report it.
-  $("lbl-diarize").hidden = $("lbl-group").hidden = config.diarize === undefined;
-  $<HTMLInputElement>("chk-diarize").checked = Boolean(config.diarize);
-  $<HTMLInputElement>("chk-group").checked = config.gate && Boolean(config.diarize);
+  voices.replaceChildren(...(VOICES[output.model] ?? [output.voice]).map((voice) => new Option(voice, voice)));
+  voices.value = output.voice;
+  $<HTMLInputElement>("rng-speed").value = String(output.speed);
+  $("speed-value").textContent = `${output.speed.toFixed(2)}×`;
+  $<HTMLSelectElement>("sel-think").value = session.reasoning.effort;
+  $<HTMLSelectElement>("sel-turns").value = turnChoice(input.turn_detection);
+  $<HTMLSelectElement>("sel-respond").value = session.respond;
+  $<HTMLSelectElement>("sel-interruptions").value = session.interruptions;
+  $<HTMLInputElement>("inp-name").value = session.assistant_name;
+  $<HTMLInputElement>("chk-speakers").checked = session.multiple_speakers;
+  $<HTMLInputElement>("chk-group").checked = session.multiple_speakers && session.respond === "when_addressed";
+  $("btn-respond").hidden = session.respond !== "on_request";
+  $("btn-end-turn").hidden = input.turn_detection !== null;
   settings = {
-    speech_model: config.speech_model, voice: config.voice, speed: config.speed, reasoning_effort: config.reasoning_effort,
-    gate: config.gate, name: config.name, gate_threshold: config.gate_threshold, gate_context: config.gate_context,
-    diarize: config.diarize,
+    reasoning: session.reasoning,
+    audio: { input: { turn_detection: input.turn_detection }, output: { model: output.model, voice: output.voice, speed: output.speed } },
+    assistant_name: session.assistant_name,
+    multiple_speakers: session.multiple_speakers,
+    respond: session.respond,
+    interruptions: session.interruptions,
   };
 }
 
@@ -197,35 +212,51 @@ function forgetSpeakers() {
   showSpeakers();
 }
 
-function verdict(probability?: number) {
-  return probability === undefined ? "" : ` (probability ${probability.toFixed(2)})`;
+/** What the decision model found about a turn, in a few words. */
+function verdict(judgment?: Judgment): string {
+  if (!judgment) return "";
+  const parts: string[] = [];
+  const probability = (name: string, value?: number) => value !== undefined && parts.push(`${name} ${value.toFixed(2)}`);
+  probability("meant for the assistant", judgment.addressed);
+  probability("finished", judgment.complete);
+  probability("meant to interrupt", judgment.interruption);
+  if (judgment.held) parts.push("held open for more");
+  if (judgment.note) parts.push(judgment.note);
+  return parts.length ? ` (${parts.join(", ")})` : "";
 }
+
+const SKIPPED = {
+  not_addressed: "not meant for the assistant",
+  turn_continued: "the turn went on",
+  not_an_interruption: "said over the reply, not meant to stop it",
+};
+/** Events that come many times a second: they are kept but not written to the log. */
+const QUIET = ["response.output_audio.delta", "response.output_audio_transcript.delta", "response.reasoning_text.delta", "conversation.item.input_audio_transcription.delta"];
 
 function onEvent(event: ServerEvent) {
   const at = now();
-  va.events.push({ at, ...event });
+  // A reply's audio is counted, not kept.
+  va.events.push(event.type === "response.output_audio.delta" ? { ...event, at, delta: "", bytes: Math.floor((event.delta.length * 3) / 4) } : { ...event, at });
   if (va.events.length > 5000) va.events.splice(0, 1000);
-  if (!["audio", "response.text", "response.reasoning", "transcript.partial", "history"].includes(event.type)) {
-    const { type, ...rest } = event as ServerEvent & { session?: string; config?: unknown; done?: unknown };
+  if (!QUIET.includes(event.type)) {
+    const { type, ...rest } = event as ServerEvent & { session?: unknown };
     delete rest.session;
-    delete rest.config;
-    delete rest.done;
     log(type, JSON.stringify(rest).slice(0, 300));
   }
   switch (event.type) {
-    case "session.ready":
+    case "session.created":
     case "session.updated":
-      showSettings(event.config);
+      showSettings(event.session);
       break;
-    case "recognizer": {
-      const shown = { ready: ["ok", "ready"], connecting: ["pending", "connecting…"], error: ["bad", "reconnecting"] }[event.state];
-      va.state.recognizer = event.state;
-      setPill("asr", shown[0]!, shown[1]!, event.message);
-      if (event.state === "error") banner(`Speech recognition is unavailable: ${event.message ?? ""}`, "warn");
-      else if (event.state === "ready" && va.state.banner.startsWith("Speech recognition")) banner("");
-      break;
-    }
-    case "diarizer":
+    case "service.status":
+      if (event.service === "transcription") {
+        const shown = { ready: ["ok", "ready"], connecting: ["pending", "connecting…"], error: ["bad", "reconnecting"] }[event.state];
+        va.state.recognizer = event.state;
+        setPill("asr", shown[0]!, shown[1]!, event.message);
+        if (event.state === "error") banner(`Speech recognition is unavailable: ${event.message ?? ""}`, "warn");
+        else if (event.state === "ready" && va.state.banner.startsWith("Speech recognition")) banner("");
+        break;
+      }
       if (event.state === "error") banner(`Speaker labels are unavailable: ${event.message ?? ""}`, "warn");
       else if (event.state === "ready" && va.state.banner.startsWith("Speaker labels")) banner("");
       if (event.state === "ready" && diarizerConnecting && speakerTurns.size) {
@@ -234,42 +265,64 @@ function onEvent(event: ServerEvent) {
       }
       diarizerConnecting = event.state === "connecting";
       break;
-    case "transcript.partial":
-      partialBubble ??= bubble("user partial", "");
-      partialBubble.textContent = event.text || "…";
+    case "input_audio_buffer.speech_stopped":
+      // The harness names a place in the audio this page sent; the page knows when it sent it.
+      if (assistant) lastSpeechEnd = at - (assistant.audioSentMs - event.audio_end_ms);
       break;
-    case "turn.dropped":
-      partialBubble?.remove();
-      partialBubble = undefined;
+    case "input_audio_buffer.committed":
+      spoken = { item: event.item_id, speechEnd: lastSpeechEnd };
       break;
-    case "transcript.final": {
-      const el = partialBubble ?? bubble("user", "");
+    case "conversation.item.input_audio_transcription.delta": {
+      const words = (partials.get(event.item_id) ?? "") + event.delta;
+      partials.set(event.item_id, words);
+      if (!turnBubbles.has(event.item_id)) turnBubbles.set(event.item_id, bubble("user partial", ""));
+      turnBubbles.get(event.item_id)!.textContent = words || "…";
+      break;
+    }
+    case "conversation.item.input_audio_transcription.completed": {
+      partials.delete(event.item_id);
+      if (!event.transcript) {
+        // Nothing was said: the turn is no part of the conversation.
+        turnBubbles.get(event.item_id)?.remove();
+        turnBubbles.delete(event.item_id);
+        if (spoken?.item === event.item_id) spoken = undefined;
+        break;
+      }
+      const el = turnBubbles.get(event.item_id) ?? bubble("user", "");
+      turnBubbles.set(event.item_id, el);
       el.className = "msg user";
-      el.textContent = event.text;
+      el.textContent = event.transcript;
       if (event.speakers?.length) {
         el.prepend(speakerChip(event.speakers[0]!, speakerNames(event.speakers)));
         for (const speaker of event.speakers) speakerTurns.set(speaker, (speakerTurns.get(speaker) ?? 0) + 1);
         showSpeakers();
       }
-      partialBubble = undefined;
-      if (event.turn) turnBubbles.set(event.turn, el);
       break;
     }
-    case "turn.passed": {
-      const el = turnBubbles.get(event.turn);
+    case "conversation.item.input_audio_transcription.failed":
+      partials.delete(event.item_id);
+      turnBubbles.get(event.item_id)?.remove();
+      turnBubbles.delete(event.item_id);
+      break;
+    case "response.skipped": {
+      if (spoken?.item === event.item_id) spoken = undefined;
+      const el = turnBubbles.get(event.item_id);
       if (!el) break;
       el.classList.add("passed");
-      addTag(el, `heard, not answered: ${event.reason}${verdict(event.probability)}`);
+      addTag(el, `heard, not answered: ${SKIPPED[event.reason]}${verdict(event.judgment)}`);
       break;
     }
-    case "response.start": {
-      const fromSpeech = Boolean(event.turn) && lastSpeechEnd > 0;
-      const asked = event.turn ? turnBubbles.get(event.turn) : undefined;
-      if (asked && event.config.gate) addTag(asked, `answered${verdict(event.probability)}${event.reason ? `: ${event.reason}` : ""}`);
-      replies.set(event.response, {
-        id: event.response,
-        origin: fromSpeech ? lastSpeechEnd : at,
-        fromSpeech,
+    case "response.created": {
+      const turn = spoken;
+      spoken = undefined;
+      const asked = turn && turnBubbles.get(turn.item);
+      if (asked && event.response.judgment) addTag(asked, `answered${verdict(event.response.judgment)}`);
+      const output = assistant?.session.audio.output;
+      replies.set(event.response.id, {
+        id: event.response.id,
+        origin: turn ? turn.speechEnd : at,
+        fromSpeech: Boolean(turn),
+        voice: output ? output.model.replace("-tts", "") + (output.speed === 1 ? "" : ` ×${output.speed}`) : "",
         generated: "",
         thinking: "",
         bubble: bubble("assistant", ""),
@@ -277,107 +330,89 @@ function onEvent(event: ServerEvent) {
       $<HTMLButtonElement>("btn-stop").disabled = false;
       break;
     }
-    case "response.text": {
-      const reply = replies.get(event.response);
+    case "response.output_audio_transcript.delta": {
+      const reply = replies.get(event.response_id);
       if (!reply) break;
       reply.generated += event.delta;
       reply.bubble.textContent = reply.generated;
       break;
     }
-    case "response.reasoning": {
-      const reply = replies.get(event.response);
+    case "response.reasoning_text.delta": {
+      const reply = replies.get(event.response_id);
       if (!reply) break;
       reply.thinkBubble ??= bubble("thinking", "", reply.bubble);
       reply.thinking += event.delta;
       reply.thinkBubble.textContent = `thinking: ${reply.thinking}`;
       break;
     }
-    case "tool.call": {
-      const reply = replies.get(event.response);
-      bubble("tool", `tool ${event.call.function.name}(${event.call.function.arguments})`, reply?.bubble);
+    case "response.function_call_arguments.done": {
+      const reply = replies.get(event.response_id);
+      bubble("tool", `tool ${event.name}(${event.arguments})`, reply?.bubble);
       break;
     }
-    case "audio": {
-      const reply = replies.get(event.response);
+    case "response.output_audio.delta": {
+      const reply = replies.get(event.response_id);
       if (reply && reply.firstAudio === undefined) reply.firstAudio = at;
       break;
     }
     case "response.done": {
-      const reply = replies.get(event.response);
+      const reply = replies.get(event.response.id);
       if (!reply) break;
-      finish(reply, event.done);
-      replies.delete(event.response);
+      finish(reply, event.response);
+      replies.delete(event.response.id);
       if (replies.size === 0) $<HTMLButtonElement>("btn-stop").disabled = true;
       break;
     }
-    case "history":
-      history = event.messages ?? [];
-      break;
-    case "notice":
-      bubble("note", event.message);
-      break;
     case "error":
-      bubble("note", `${event.scope}: ${event.message}`);
-      if (event.scope !== "protocol") banner(`${event.scope}: ${event.message}`, "warn");
+      bubble("note", `${event.error.code}: ${event.error.message}`);
+      // A setting that was refused: the controls show the ones in place again.
+      if (event.error.code === "invalid_settings" && assistant) showSettings(assistant.session);
+      else if (event.error.type === "server_error") banner(`${event.error.code}: ${event.error.message}`, "warn");
       break;
   }
 }
 
-/** What the event log says about a decision of turn detection. */
-function endpointNote(event: EndpointEvent): string {
-  switch (event.kind) {
-    case "turn_check":
-      return `the turn sounds complete with probability ${event.probability?.toFixed(2)}, answered in ${Math.round(event.inferenceMs ?? 0)} ms`;
-    case "turn_held":
-      return "held open: the turn did not sound complete";
-    case "turn_end":
-      return `after ${Math.round(event.silenceMs)} ms of silence`;
-    default:
-      return "";
-  }
-}
-
-function finish(reply: ReplyView, done: Summary) {
-  const ms = (samples: number) => Math.round((samples * 1000) / OUTPUT_SAMPLE_RATE);
+function finish(reply: ReplyView, response: Response) {
   const since = (value?: number) => (value === undefined ? null : Math.round(value - reply.origin));
   const el = reply.bubble;
-  if (done.status === "completed" && done.heard_all) {
-    el.textContent = done.text_generated;
-  } else {
-    const heard = done.text_heard.replace(/\.\.\.$/, "");
+  const metrics = response.metrics;
+  const reason = response.status_details?.reason ?? response.status_details?.error?.message ?? "";
+  if (response.status === "completed" && metrics?.heard_all !== false) {
+    if (metrics) el.textContent = metrics.text_generated;
+  } else if (metrics) {
+    const heard = metrics.text_heard.replace(/\.\.\.$/, "");
     el.textContent = heard ? `${heard}… ` : "";
-    const rest = done.text_generated.startsWith(heard) ? done.text_generated.slice(heard.length) : done.text_generated;
+    const rest = metrics.text_generated.startsWith(heard) ? metrics.text_generated.slice(heard.length) : metrics.text_generated;
     if (rest.trim()) {
       const cut = document.createElement("span");
       cut.className = "unheard";
       cut.textContent = rest.trim();
       el.append(cut);
     }
-    const how = done.heard_text_is_estimate ? "heard part estimated from playback time" : "heard part from completed sentences";
-    addTag(el, `${done.status} (${done.reason}) after ${ms(done.played_samples)} of ${ms(done.audio_samples)} ms · `
+    const how = metrics.heard_text_is_estimate ? "heard part estimated from playback time" : "heard part from completed sentences";
+    addTag(el, `${response.status}${reason ? ` (${reason})` : ""} after ${metrics.played_ms} of ${metrics.audio_ms} ms · `
       + (heard ? how : "nothing was played, so nothing is kept in the conversation") + " · struck-through text was not played");
   }
   const metric: Metric = {
     reply: reply.id,
-    status: done.status,
-    reason: done.reason,
+    status: response.status,
+    reason,
     origin: reply.fromSpeech ? "speech_end" : "response_start",
     first_audio_ms: since(reply.firstAudio),
     playback_started_ms: since(reply.playbackStarted),
-    played_ms: ms(done.played_samples),
-    audio_ms: ms(done.audio_samples),
-    text_heard: done.text_heard,
-    text_generated: done.text_generated,
-    done,
+    played_ms: metrics?.played_ms ?? 0,
+    audio_ms: metrics?.audio_ms ?? 0,
+    text_heard: metrics?.text_heard ?? "",
+    text_generated: metrics?.text_generated ?? "",
+    response,
   };
   va.metrics.push(metric);
   const row = $<HTMLTableElement>("metrics").tBodies[0]!.insertRow(0);
   const star = reply.fromSpeech ? "" : "*";
-  const voice = done.config.speech_model.replace("-tts", "") + (done.config.speed === 1 ? "" : ` ×${done.config.speed}`);
-  for (const text of [reply.id, voice, done.status, `${metric.first_audio_ms ?? "–"}${star}`, `${metric.playback_started_ms ?? "–"}${star}`, `${metric.played_ms} / ${metric.audio_ms}`]) {
+  for (const text of [reply.id, reply.voice, response.status, `${metric.first_audio_ms ?? "–"}${star}`, `${metric.playback_started_ms ?? "–"}${star}`, `${metric.played_ms} / ${metric.audio_ms}`]) {
     row.insertCell().textContent = text;
   }
-  if (star) row.title = "* measured from the reply's start, not from the end of speech (typed turn)";
+  if (star) row.title = "* measured from the reply's start, not from the end of speech (a typed turn, or a reply that was asked for)";
 }
 
 declare const __VOICE_DEV_KEY__: string;
@@ -420,17 +455,11 @@ async function connect() {
   try {
     assistant = await VoiceAssistant.create({
       ...(await transport()),
-      session: { ...settings, ...(history.length ? { messages: history } : {}) },
+      session: settings,
+      items: history,
       tools,
-      detector: { modelURL: "/silero_vad.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
-      turnDetector: { modelURL: "/smart-turn-v3.2-cpu.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
-      bargeIn: $<HTMLSelectElement>("sel-barge").value as "speech" | "off",
       onEvent,
       onActivity: showActivity,
-      onEndpoint: (event) => {
-        if (event.kind === "turn_end") lastSpeechEnd = now() - event.silenceMs;
-        log(`endpoint.${event.kind}`, endpointNote(event));
-      },
       onLevel: (rms) => ($("meter-bar").style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 180))}%`),
       onMicrophoneEnded: () => {
         showMicrophone(false);
@@ -442,7 +471,6 @@ async function connect() {
     closed(error instanceof Error ? error : new Error(String(error)));
     return;
   }
-  assistant.setTurnHold($<HTMLInputElement>("chk-turn").checked);
   attempt = 0;
   va.state.session = "open";
   setPill("conn", "ok", "open");
@@ -451,7 +479,10 @@ async function connect() {
 }
 
 function closed(error?: Error) {
+  // The conversation as it was heard, for the session that follows.
+  if (assistant) history = assistant.items;
   assistant = undefined;
+  spoken = undefined;
   va.state.session = "closed";
   showMicrophone(false);
   replies.clear();
@@ -531,10 +562,11 @@ async function replay(recording: ArrayBuffer): Promise<number> {
   });
 }
 
-function choose(update: ConfigUpdate) {
-  settings = { ...settings, ...update };
+/** Asks for a setting; the controls follow what the harness answers. */
+function choose(update: SessionUpdate) {
   assistant?.update(update);
 }
+const picked = (event: Event) => (event.target as HTMLInputElement | HTMLSelectElement).value;
 
 $<HTMLSelectElement>("sel-tts").replaceChildren(...Object.keys(VOICES).map((model) => new Option(model, model)));
 $<HTMLSelectElement>("sel-think").replaceChildren(...THINKING.map((effort) => new Option(effort === "none" ? "off" : effort, effort)));
@@ -543,30 +575,32 @@ $("btn-stop").onclick = () => void assistant?.stop();
 $("btn-reset").onclick = async () => {
   history = [];
   turnBubbles.clear();
+  partials.clear();
   forgetSpeakers();
   $("conversation").replaceChildren();
   bubble("note", "new conversation");
   const previous = assistant;
   assistant = undefined;
+  spoken = undefined;
   await previous?.close();
   await connect();
 };
-$<HTMLSelectElement>("sel-tts").onchange = (event) => choose({ speech_model: (event.target as HTMLSelectElement).value });
-$<HTMLSelectElement>("sel-voice").onchange = (event) => choose({ voice: (event.target as HTMLSelectElement).value });
-$<HTMLInputElement>("rng-speed").oninput = (event) => ($("speed-value").textContent = `${Number((event.target as HTMLInputElement).value).toFixed(2)}×`);
-$<HTMLInputElement>("rng-speed").onchange = (event) => choose({ speed: Number((event.target as HTMLInputElement).value) });
-$<HTMLSelectElement>("sel-think").onchange = (event) => choose({ reasoning_effort: (event.target as HTMLSelectElement).value });
-$<HTMLInputElement>("chk-gate").onchange = (event) => choose({ gate: (event.target as HTMLInputElement).checked });
-$<HTMLInputElement>("inp-name").onchange = (event) => choose({ name: (event.target as HTMLInputElement).value.trim() });
-$<HTMLInputElement>("num-gate").onchange = (event) => choose({ gate_threshold: Number((event.target as HTMLInputElement).value) });
-$<HTMLInputElement>("chk-diarize").onchange = (event) => choose({ diarize: (event.target as HTMLInputElement).checked });
+$<HTMLSelectElement>("sel-tts").onchange = (event) => choose({ audio: { output: { model: picked(event) } } });
+$<HTMLSelectElement>("sel-voice").onchange = (event) => choose({ audio: { output: { voice: picked(event) } } });
+$<HTMLInputElement>("rng-speed").oninput = (event) => ($("speed-value").textContent = `${Number(picked(event)).toFixed(2)}×`);
+$<HTMLInputElement>("rng-speed").onchange = (event) => choose({ audio: { output: { speed: Number(picked(event)) } } });
+$<HTMLSelectElement>("sel-think").onchange = (event) => choose({ reasoning: { effort: picked(event) } });
+$<HTMLSelectElement>("sel-turns").onchange = (event) => choose({ audio: { input: { turn_detection: turnDetection(picked(event)) } } });
+$<HTMLSelectElement>("sel-respond").onchange = (event) => choose({ respond: picked(event) as Session["respond"] });
+$<HTMLSelectElement>("sel-interruptions").onchange = (event) => choose({ interruptions: picked(event) as Session["interruptions"] });
+$<HTMLInputElement>("inp-name").onchange = (event) => choose({ assistant_name: picked(event).trim() });
+$<HTMLInputElement>("chk-speakers").onchange = (event) => choose({ multiple_speakers: (event.target as HTMLInputElement).checked });
 $<HTMLInputElement>("chk-group").onchange = (event) => {
   const on = (event.target as HTMLInputElement).checked;
-  choose({ gate: on, diarize: on });
+  choose({ multiple_speakers: on, respond: on ? "when_addressed" : "always" });
 };
-$<HTMLInputElement>("num-context").onchange = (event) => choose({ gate_context: Number((event.target as HTMLInputElement).value) });
-$<HTMLSelectElement>("sel-barge").onchange = (event) => assistant?.setBargeIn((event.target as HTMLSelectElement).value as "speech" | "off");
-$<HTMLInputElement>("chk-turn").onchange = (event) => assistant?.setTurnHold((event.target as HTMLInputElement).checked);
+$("btn-respond").onclick = () => assistant?.respond();
+$("btn-end-turn").onclick = () => assistant?.endTurn();
 $<HTMLFormElement>("form-text").onsubmit = async (event) => {
   event.preventDefault();
   const input = $<HTMLInputElement>("inp-text");
@@ -577,6 +611,7 @@ $<HTMLFormElement>("form-text").onsubmit = async (event) => {
     return;
   }
   await assistant.unlockAudio();
+  bubble("user", text);
   assistant.sendText(text);
   input.value = "";
 };
