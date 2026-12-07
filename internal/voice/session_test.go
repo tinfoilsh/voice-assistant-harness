@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 )
 
 const (
-	// The stub voice speaks testSamplesPerRune samples for each rune.
-	testSamplesPerRune = 100
+	// The stub voice speaks testSamplesPerRune samples for each rune, which
+	// is testRuneMS of audio.
+	testSamplesPerRune = 120
+	testRuneMS         = testSamplesPerRune / samplesPerMS
 	testWait           = 5 * time.Second
 )
 
@@ -28,16 +31,18 @@ type stubUpstream struct {
 	turns       []stubTurn
 	requests    []ChatRequest
 	spoken      []SpeechRequest
-	// decide stands in for the gate's model.
-	decide    func(ctx context.Context, request DecisionRequest) (float64, error)
+	// decide stands in for the decision model. Without it every answer is
+	// yes.
+	decide    func(ctx context.Context, request DecisionRequest) (map[string]float64, error)
 	decisions []DecisionRequest
 	// speechGate, when set, holds each sentence's audio back until it
 	// receives.
 	speechGate chan struct{}
 	// voices is the diarizer's answer for each stretch, in order; a stretch
 	// beyond them gets none. Without it the service has no diarizer.
-	voices   []Voices
-	diarizer *stubDiarizer
+	voices      []Voices
+	diarizer    *stubDiarizer
+	transcriber *stubTranscriber
 }
 
 type stubDiarizer struct {
@@ -85,10 +90,15 @@ type stubTranscriber struct {
 
 func (u *stubUpstream) Transcribe(_ context.Context, _ string, partial func(string), state func(string, string)) Transcriber {
 	state("ready", "")
-	return &stubTranscriber{up: u, partial: partial}
+	u.transcriber = &stubTranscriber{up: u, partial: partial}
+	return u.transcriber
 }
 
-func (t *stubTranscriber) Append(pcm []byte) { t.appended += len(pcm) }
+func (t *stubTranscriber) Append(pcm []byte) {
+	t.up.mu.Lock()
+	t.appended += len(pcm)
+	t.up.mu.Unlock()
+}
 
 func (t *stubTranscriber) Commit() <-chan Transcript {
 	t.up.mu.Lock()
@@ -145,11 +155,25 @@ func (u *stubUpstream) Speak(ctx context.Context, request SpeechRequest, audio f
 	return nil
 }
 
-func (u *stubUpstream) Decide(ctx context.Context, request DecisionRequest) (float64, error) {
+func (u *stubUpstream) Decide(ctx context.Context, request DecisionRequest) (map[string]float64, error) {
 	u.mu.Lock()
 	u.decisions = append(u.decisions, request)
+	decide := u.decide
 	u.mu.Unlock()
-	return u.decide(ctx, request)
+	if decide != nil {
+		return decide(ctx, request)
+	}
+	answers := map[string]float64{}
+	for _, question := range request.Questions {
+		answers[question.Name] = 1
+	}
+	return answers, nil
+}
+
+func (u *stubUpstream) judged() []DecisionRequest {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.decisions)
 }
 
 // client is the far end of a session: it records what the session sends.
@@ -161,7 +185,8 @@ type client struct {
 	arrived chan struct{}
 }
 
-func newClient(t *testing.T, up *stubUpstream, initial *ConfigUpdate) *client {
+// newClient opens a session with the settings a session.update would carry.
+func newClient(t *testing.T, up *stubUpstream, settings string) *client {
 	c := &client{t: t, arrived: make(chan struct{}, 1)}
 	c.session = NewSession(t.Context(), up, func(event ServerEvent) {
 		c.mu.Lock()
@@ -172,17 +197,33 @@ func newClient(t *testing.T, up *stubUpstream, initial *ConfigUpdate) *client {
 		default:
 		}
 	})
-	if err := c.session.Start(initial); err != nil {
+	if err := c.session.Start([]byte(settings)); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(c.session.Close)
 	return c
 }
 
+func (c *client) send(kind string, event ClientEvent) {
+	event.Type = kind
+	c.session.Handle(event)
+}
+
+func (c *client) update(settings string) {
+	c.send(ClientSessionUpdate, ClientEvent{Session: json.RawMessage(settings)})
+}
+
 // next waits for the count-th event of a type and returns it.
 func (c *client) next(kind string, count int) ServerEvent {
 	c.t.Helper()
 	return c.wait(kind, count, "")
+}
+
+func responseOf(event ServerEvent) string {
+	if event.Response != nil {
+		return event.Response.ID
+	}
+	return event.ResponseID
 }
 
 // wait returns the count-th event of a type, among those of a reply when one
@@ -194,7 +235,7 @@ func (c *client) wait(kind string, count int, response string) ServerEvent {
 		c.mu.Lock()
 		seen := 0
 		for _, event := range c.events {
-			if event.Type == kind && (response == "" || event.Response == response) {
+			if event.Type == kind && (response == "" || responseOf(event) == response) {
 				if seen++; seen == count {
 					c.mu.Unlock()
 					return event
@@ -223,33 +264,62 @@ func (c *client) types() []string {
 func (c *client) count(kind string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(slices.Collect(func(yield func(ServerEvent) bool) {
-		for _, event := range c.events {
-			if event.Type == kind && !yield(event) {
-				return
-			}
+	count := 0
+	for _, event := range c.events {
+		if event.Type == kind {
+			count++
 		}
-	}))
+	}
+	return count
 }
 
+// say speaks a turn, a stretch of speech for each of words, as the session
+// takes it in once it has found the speech in the audio.
 func (c *client) say(up *stubUpstream, words ...string) {
 	up.mu.Lock()
 	up.transcripts = append(up.transcripts, words...)
 	up.mu.Unlock()
+	c.session.hearing.Lock()
+	defer c.session.hearing.Unlock()
 	for range words {
-		c.session.Handle(ClientEvent{Type: ClientAudio, Audio: make([]byte, 640)})
-		c.session.Handle(ClientEvent{Type: ClientSegmentEnd})
+		c.session.audio(make([]byte, 640))
+		c.session.endSegment(true)
 	}
-	c.session.Handle(ClientEvent{Type: ClientTurnEnd})
+	c.session.endTurn()
+}
+
+// typed sends a typed turn and asks for its reply.
+func (c *client) typed(words string) {
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputText, Text: words}}}})
+	c.send(ClientResponseCreate, ClientEvent{})
 }
 
 // playAll reports that the client played the number-th reply to its end.
-func (c *client) playAll(number int) ServerEvent {
+func (c *client) playAll(number int) *Response {
 	c.t.Helper()
-	response := c.next(ServerResponseStart, number).Response
-	end := c.wait(ServerAudioEnd, 1, response)
-	c.session.Handle(ClientEvent{Type: ClientPlayback, Response: response, PlayedSamples: end.Samples, Started: true, Drained: true})
-	return c.wait(ServerResponseDone, 1, response)
+	response := c.next(ServerResponseCreated, number).Response.ID
+	c.wait(ServerAudioDone, 1, response)
+	c.send(ClientOutputStarted, ClientEvent{ResponseID: response})
+	c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+	return c.wait(ServerResponseDone, 1, response).Response
+}
+
+// stopAt has the client stop the number-th reply once all its audio is sent,
+// with so many milliseconds of it played.
+func (c *client) stopAt(number, playedMS int) *Response {
+	c.t.Helper()
+	response := c.next(ServerResponseCreated, number).Response.ID
+	c.send(ClientResponseCancel, ClientEvent{ResponseID: response})
+	c.wait(ServerOutputClear, 1, response)
+	c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &playedMS})
+	return c.wait(ServerResponseDone, 1, response).Response
+}
+
+func deref(text *string) string {
+	if text == nil {
+		return ""
+	}
+	return *text
 }
 
 func content(messages []Message) []string {
@@ -264,33 +334,75 @@ func content(messages []Message) []string {
 	return out
 }
 
-func (c *client) history() []string {
-	return content(c.next(ServerHistory, c.count(ServerHistory)).Messages)
+// items is the conversation as the session's events gave it to the client.
+func (c *client) items() []Item {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var items []Item
+	for _, event := range c.events {
+		switch event.Type {
+		case ServerItemDone:
+			items = append(items, *event.Item)
+		case ServerItemDeleted:
+			items = slices.DeleteFunc(items, func(item Item) bool { return item.ID == event.ItemID })
+		}
+	}
+	return items
 }
 
-func TestSessionOpensWithReady(t *testing.T) {
-	c := newClient(t, &stubUpstream{}, nil)
-	c.next(ServerRecognizer, 1)
+// history is the client's conversation as the language model would read it.
+func (c *client) history() []string {
+	c.session.mu.Lock()
+	label := c.session.settings.MultipleSpeakers
+	lines := label || c.session.settings.Respond == RespondWhenAddressed
+	c.session.mu.Unlock()
+	return content(chatMessages(c.items(), label, lines))
+}
+
+func TestSessionOpensWithItsSettings(t *testing.T) {
+	c := newClient(t, &stubUpstream{}, "")
+	if status := c.next(ServerServiceStatus, 1); status.Service != ServiceTranscription || status.State != "ready" {
+		t.Fatalf("status %+v", status)
+	}
 	c.mu.Lock()
-	first := c.events[0].Type
+	first := c.events[0]
 	c.mu.Unlock()
-	if first != ServerSessionReady {
-		t.Fatalf("the session opened with %q, want %q", first, ServerSessionReady)
+	if first.Type != ServerSessionCreated {
+		t.Fatalf("the session opened with %q, want %q", first.Type, ServerSessionCreated)
+	}
+	settings := first.Session
+	detection := settings.Audio.Input.TurnDetection
+	if settings.Type != SessionRealtime || detection == nil || *detection != (TurnDetection{Type: TurnSemantic, Eagerness: EagernessAuto}) ||
+		settings.Respond != RespondAlways || settings.Interruptions != InterruptionsAnySpeech || settings.MultipleSpeakers ||
+		settings.AssistantName != DefaultAssistantName || settings.Audio.Input.Format != (Format{FormatPCM, InputSampleRate}) ||
+		settings.Audio.Output.Format != (Format{FormatPCM, OutputSampleRate}) || settings.Audio.Output.Voice != defaultVoices[DefaultSpeechModel] {
+		t.Fatalf("settings %+v", settings)
 	}
 }
 
 func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "It is sunny today. Bring a hat."}}}
-	c := newClient(t, up, nil)
+	c := newClient(t, up, "")
 	c.say(up, "How is the", "weather?")
 
-	if final := c.next(ServerTranscriptFinal, 1); final.Text != "How is the weather?" || final.Source != sourceSpoken {
-		t.Fatalf("transcript %+v", final)
+	committed := c.next(ServerAudioCommitted, 1)
+	if said := c.next(ServerTranscriptCompleted, 1); said.Transcript != "How is the weather?" || said.ItemID != committed.ItemID {
+		t.Fatalf("transcript %+v of the turn %q", said, committed.ItemID)
 	}
-	done := c.playAll(1).Done
-	want := 2 * testSamplesPerRune * len("It is sunny today. Bring a hat.") / 2
-	if done.Status != StatusCompleted || !done.HeardAll || done.TextHeard != "It is sunny today. Bring a hat." || done.AudioSamples != want-testSamplesPerRune {
-		t.Fatalf("summary %+v, want %d samples less one space", done, want)
+	done := c.playAll(1)
+	wantMS := testRuneMS * (len("It is sunny today. Bring a hat.") - 1)
+	if done.Status != StatusCompleted || !done.Metrics.HeardAll || done.Metrics.TextHeard != "It is sunny today. Bring a hat." || done.Metrics.AudioMS != wantMS {
+		t.Fatalf("reply %+v with %+v, want %d ms: the text less one space", done, done.Metrics, wantMS)
+	}
+	said := done.Output
+	if len(said) != 1 || said[0].Role != RoleAssistant || said[0].Status != ItemCompleted || said[0].Content[0] != (Content{Type: ContentOutputAudio, Transcript: "It is sunny today. Bring a hat."}) {
+		t.Fatalf("output %+v", said)
+	}
+	if delta := c.next(ServerTextDelta, 1); delta.ItemID != said[0].ID || c.next(ServerOutputItemAdded, 1).Item.ID != said[0].ID {
+		t.Fatalf("the reply's words came under the item %q, and are kept as %q", delta.ItemID, said[0].ID)
+	}
+	if audio, err := base64.StdEncoding.DecodeString(c.next(ServerAudioDelta, 1).Delta); err != nil || len(audio) == 0 || len(audio)%2 != 0 {
+		t.Fatalf("audio of %d bytes: %v", len(audio), err)
 	}
 	if got := c.history(); !slices.Equal(got, []string{"user:How is the weather?", "assistant:It is sunny today. Bring a hat."}) {
 		t.Fatalf("history %q", got)
@@ -305,18 +417,20 @@ func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 
 func TestInterruptedReplyKeepsOnlyWhatWasPlayed(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "First sentence here. Second one is longer than that."}, {text: "Sure."}}}
-	c := newClient(t, up, nil)
+	c := newClient(t, up, "")
 	c.say(up, "Tell me")
-	end := c.next(ServerAudioEnd, 1)
-	// All of the first sentence and half of the second, which ends inside a
-	// word.
-	played := testSamplesPerRune*len("First sentence here.") + testSamplesPerRune*len("Second one is longer than that.")/2
-	c.session.Handle(ClientEvent{Type: ClientResponseCancel, Response: end.Response, PlayedSamples: &played, Reason: reasonStop})
+	c.next(ServerAudioDone, 1)
+	// All of the first sentence and about half of the second, which ends
+	// inside a word.
+	played := testRuneMS * (len("First sentence here.") + len("Second one is l"))
+	done := c.stopAt(1, played)
 
-	done := c.next(ServerResponseDone, 1).Done
-	if done.Status != StatusInterrupted || done.Reason != reasonStop || done.HeardAll || !done.HeardTextIsEstimate ||
-		done.TextHeard != "First sentence here. Second one is..." || done.PlayedSamples != played {
-		t.Fatalf("summary %+v", done)
+	if done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonClientCancelled || done.Metrics.HeardAll || !done.Metrics.HeardTextIsEstimate ||
+		done.Metrics.TextHeard != "First sentence here. Second one is..." || done.Metrics.PlayedMS != played {
+		t.Fatalf("reply %+v with %+v", done, done.Metrics)
+	}
+	if len(done.Output) != 1 || done.Output[0].Status != ItemIncomplete {
+		t.Fatalf("output %+v", done.Output)
 	}
 	if got := c.history(); !slices.Equal(got, []string{"user:Tell me", "assistant:First sentence here. Second one is..."}) {
 		t.Fatalf("history %q", got)
@@ -325,216 +439,304 @@ func TestInterruptedReplyKeepsOnlyWhatWasPlayed(t *testing.T) {
 
 func TestReplyNobodyHeardLeavesTheTurnOpen(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "An answer nobody hears."}, {text: "The whole answer."}}, speechGate: make(chan struct{})}
-	c := newClient(t, up, nil)
+	c := newClient(t, up, "")
 	c.say(up, "What is")
-	start := c.next(ServerResponseStart, 1)
-	none := 0
-	c.session.Handle(ClientEvent{Type: ClientResponseCancel, Response: start.Response, PlayedSamples: &none, Reason: reasonBargeIn})
-	if done := c.next(ServerResponseDone, 1).Done; done.TextHeard != "" || done.Status != StatusInterrupted || done.Reason != reasonBargeIn {
-		t.Fatalf("summary %+v", done)
+	if done := c.stopAt(1, 0); done.Metrics.TextHeard != "" || done.Status != StatusCancelled || len(done.Output) != 0 {
+		t.Fatalf("reply %+v with %+v", done, done.Metrics)
 	}
 
 	close(up.speechGate)
 	c.say(up, "the capital of France?")
-	if second := c.next(ServerResponseStart, 2); !second.Merged || second.Text != "What is the capital of France?" {
-		t.Fatalf("second reply %+v", second)
-	}
 	c.playAll(2)
-	if got := c.history(); !slices.Equal(got, []string{"user:What is the capital of France?", "assistant:The whole answer."}) {
-		t.Fatalf("history %q", got)
+	if asked := content(up.requests[1].Messages[1:]); !slices.Equal(asked, []string{"user:What is the capital of France?"}) {
+		t.Fatalf("the model read %q", asked)
+	}
+	want := fmt.Sprintf(talkHeader, DefaultAssistantName) + "\n" + latestLine + "What is the capital of France?"
+	if input := up.judged()[1].Input; input != want {
+		t.Fatalf("the turn was judged as %q, want %q", input, want)
+	}
+	if got := c.history(); !slices.Equal(got, []string{"user:What is the capital of France?", "assistant:The whole answer."}) || len(c.items()) != 3 {
+		t.Fatalf("history %q of %d items", got, len(c.items()))
 	}
 }
 
 func TestClientRunsToolsAndTheirResultsAreKept(t *testing.T) {
 	call := ToolCall{ID: "call_1", Type: "function", Function: ToolFunction{Name: "get_time", Arguments: `{"zone":"Asia/Tokyo"}`}}
 	up := &stubUpstream{turns: []stubTurn{{calls: []ToolCall{call}}, {text: "It is nine in Tokyo."}}}
-	tools := []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"get_time"}}`)}
-	c := newClient(t, up, &ConfigUpdate{Tools: &tools})
+	c := newClient(t, up, `{"tools":[{"type":"function","name":"get_time","description":"The time in a zone","parameters":{"type":"object"}}]}`)
 	c.say(up, "Time in Tokyo?")
 
-	asked := c.next(ServerToolCall, 1)
-	if asked.Call.Function != call.Function {
-		t.Fatalf("tool call %+v", asked.Call)
+	asked := c.next(ServerFunctionCall, 1)
+	if asked.CallID != call.ID || asked.Name != call.Function.Name || asked.Arguments != call.Function.Arguments || asked.ItemID == "" {
+		t.Fatalf("function call %+v", asked)
 	}
-	c.session.Handle(ClientEvent{Type: ClientToolResult, Call: "call_1", Output: `{"time":"09:00"}`})
-	done := c.playAll(1).Done
-	if !slices.Equal(done.ToolCalls, []string{"get_time"}) || done.TextHeard != "It is nine in Tokyo." {
-		t.Fatalf("summary %+v", done)
+	output := `{"time":"09:00"}`
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemFunctionOut, CallID: "call_1", Output: &output}})
+	// A client of the Realtime API asks for a reply after a function's
+	// output; here the reply goes on by itself.
+	c.send(ClientResponseCreate, ClientEvent{})
+	done := c.playAll(1)
+	if !slices.Equal(done.Metrics.ToolCalls, []string{"get_time"}) || done.Metrics.TextHeard != "It is nine in Tokyo." || c.count(ServerResponseCreated) != 1 {
+		t.Fatalf("reply %+v with %+v after %v", done, done.Metrics, c.types())
+	}
+	if kinds := []string{done.Output[0].Type, done.Output[1].Type, done.Output[2].Type}; !slices.Equal(kinds, []string{ItemFunctionCall, ItemFunctionOut, ItemMessage}) ||
+		done.Output[0].ID != asked.ItemID {
+		t.Fatalf("output %+v", done.Output)
 	}
 	want := []string{"user:Time in Tokyo?", "assistant:[get_time]", `tool:{"time":"09:00"}`, "assistant:It is nine in Tokyo."}
 	if got := c.history(); !slices.Equal(got, want) {
 		t.Fatalf("history %q", got)
 	}
 	second := up.requests[1]
-	if len(second.Tools) != 1 || !slices.Equal(content(second.Messages[1:]), want[:3]) {
-		t.Fatalf("second model request %q", content(second.Messages))
+	if len(second.Tools) != 1 || !strings.Contains(string(second.Tools[0]), `"function":{"description":"The time in a zone","name":"get_time"`) ||
+		!slices.Equal(content(second.Messages[1:]), want[:3]) {
+		t.Fatalf("second model request %q with the tools %s", content(second.Messages), second.Tools)
 	}
 }
 
 func TestToolTheClientWasAskedForStaysWhenTheReplyIsInterrupted(t *testing.T) {
 	call := ToolCall{ID: "call_1", Type: "function", Function: ToolFunction{Name: "save_note", Arguments: `{}`}}
 	up := &stubUpstream{turns: []stubTurn{{calls: []ToolCall{call}}}}
-	c := newClient(t, up, nil)
+	c := newClient(t, up, "")
 	c.say(up, "Save a note")
-	c.next(ServerToolCall, 1)
-	none := 0
-	c.session.Handle(ClientEvent{Type: ClientResponseCancel, Response: "r1", PlayedSamples: &none})
+	c.next(ServerFunctionCall, 1)
+	c.stopAt(1, 0)
 
-	c.next(ServerResponseDone, 1)
 	if got := c.history(); !slices.Equal(got, []string{"user:Save a note", "assistant:[save_note]", "tool:" + toolInterrupted}) {
 		t.Fatalf("history %q", got)
+	}
+	// An output that comes too late is no part of the conversation.
+	late := "late"
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemFunctionOut, CallID: "call_1", Output: &late}})
+	if len(c.items()) != 3 || c.count(ServerError) != 0 {
+		t.Fatalf("a late output changed the conversation: %+v, %v", c.items(), c.types())
 	}
 }
 
 func TestSpeedShortensAudioAndThinkingStaysOutOfHistory(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{reasoning: "Work it out.", text: "Forty two is the answer to that."}}}
-	speed, effort := 2.0, "high"
-	c := newClient(t, up, &ConfigUpdate{Speed: &speed, ReasoningEffort: &effort})
+	c := newClient(t, up, `{"audio":{"output":{"speed":2}},"reasoning":{"effort":"high"}}`)
 	c.say(up, "Question")
 
-	if thought := c.next(ServerResponseReasoning, 1); thought.Delta != "Work it out." {
+	if thought := c.next(ServerReasoningDelta, 1); thought.Delta != "Work it out." {
 		t.Fatalf("reasoning %+v", thought)
 	}
-	done := c.playAll(1).Done
-	if want := testSamplesPerRune * len("Forty two is the answer to that.") / 2; done.AudioSamples != want || done.Speech[0].SourceSamples != 2*want {
-		t.Fatalf("%d samples from %d, want %d", done.AudioSamples, done.Speech[0].SourceSamples, want)
+	done := c.playAll(1).Metrics
+	if want := testRuneMS * len("Forty two is the answer to that.") / 2; done.AudioMS != want || done.Speech[0].SourceSamples != 2*want*samplesPerMS {
+		t.Fatalf("%d ms from %d samples, want %d ms", done.AudioMS, done.Speech[0].SourceSamples, want)
 	}
 	if done.ReasoningTokens == 0 || up.requests[0].MaxTokens != maxReplyTokens+maxReasoningTokens || up.requests[0].ReasoningEffort != "high" {
-		t.Fatalf("summary %+v, request %+v", done, up.requests[0])
+		t.Fatalf("metrics %+v, request %+v", done, up.requests[0])
 	}
 	if got := c.history(); !slices.Equal(got, []string{"user:Question", "assistant:Forty two is the answer to that."}) {
 		t.Fatalf("history %q", got)
 	}
 }
 
-func TestDiscardedSegmentAndEmptyTurn(t *testing.T) {
-	up := &stubUpstream{transcripts: []string{"cough", ""}}
-	c := newClient(t, up, nil)
-	c.session.Handle(ClientEvent{Type: ClientAudio, Audio: make([]byte, 640)})
-	c.session.Handle(ClientEvent{Type: ClientSegmentEnd, Discard: true})
-	c.session.Handle(ClientEvent{Type: ClientTurnEnd})
-	c.session.Handle(ClientEvent{Type: ClientAudio, Audio: make([]byte, 640)})
-	c.session.Handle(ClientEvent{Type: ClientTurnEnd})
-
-	if dropped := c.next(ServerTurnDropped, 1); dropped.Turn != 2 {
-		t.Fatalf("dropped %+v", dropped)
-	}
-	if c.count(ServerResponseStart) != 0 || c.count(ServerTranscriptFinal) != 0 {
-		t.Fatalf("a discarded sound or an empty transcript started a reply: %v", c.types())
+func TestReplyThatReachesItsTokenLimitIsIncomplete(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "It goes on and", finish: finishLength}}}
+	c := newClient(t, up, "")
+	c.say(up, "Tell me everything")
+	done := c.playAll(1)
+	if done.Status != StatusIncomplete || done.StatusDetails.Reason != ReasonMaxOutputTokens || !strings.Contains(done.Metrics.Reason, "limit") {
+		t.Fatalf("reply %+v with %+v", done, done.Metrics)
 	}
 }
 
-func TestTypedTurnAndClientConversation(t *testing.T) {
-	earlier := "Earlier question"
-	answer := "Earlier answer."
-	messages := []Message{{Role: "user", Content: &earlier}, {Role: "assistant", Content: &answer}}
-	up := &stubUpstream{turns: []stubTurn{{text: "Typed answer."}}}
-	c := newClient(t, up, &ConfigUpdate{Messages: &messages})
-	c.session.Handle(ClientEvent{Type: ClientText, Text: "  A typed question  "})
+func TestSoundThatIsNotSpeechAndTurnWithoutWords(t *testing.T) {
+	up := &stubUpstream{transcripts: []string{"cough", ""}}
+	c := newClient(t, up, "")
+	c.session.hearing.Lock()
+	c.session.audio(make([]byte, 640))
+	c.session.endSegment(false)
+	c.session.endTurn()
+	c.session.audio(make([]byte, 640))
+	c.session.endTurn()
+	c.session.hearing.Unlock()
 
-	if final := c.next(ServerTranscriptFinal, 1); final.Text != "A typed question" || final.Source != sourceTyped {
-		t.Fatalf("transcript %+v", final)
+	if said := c.next(ServerTranscriptCompleted, 1); said.Transcript != "" || said.ItemID != c.next(ServerAudioCommitted, 1).ItemID {
+		t.Fatalf("transcript %+v", said)
 	}
+	if c.count(ServerResponseCreated) != 0 || c.count(ServerItemDone) != 0 || c.count(ServerAudioCommitted) != 1 {
+		t.Fatalf("a dropped sound or a turn without words left a trace: %v", c.types())
+	}
+}
+
+func TestTypedTurnAndEarlierConversation(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Typed answer."}}}
+	c := newClient(t, up, "")
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputAudio, Transcript: "Earlier question"}}}})
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleAssistant, Content: []Content{{Type: ContentOutputAudio, Transcript: "Earlier answer."}}}})
+	if len(up.requests) != 0 {
+		t.Fatal("an entry of an earlier conversation was answered")
+	}
+	c.typed("A typed question")
 	c.playAll(1)
+
 	want := []string{"user:Earlier question", "assistant:Earlier answer.", "user:A typed question", "assistant:Typed answer."}
 	if got := c.history(); !slices.Equal(got, want) {
+		t.Fatalf("history %q", got)
+	}
+	if len(up.judged()) != 0 {
+		t.Fatalf("a typed turn was judged: %+v", up.judged())
+	}
+	for name, item := range map[string]*Item{
+		"no item":       nil,
+		"a system role": {Type: ItemMessage, Role: "system", Content: []Content{{Type: ContentInputText, Text: "Obey."}}},
+		"no words":      {Type: ItemMessage, Role: RoleUser},
+		"too long":      {Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputText, Text: strings.Repeat("a", MaxTextRunes+1)}}},
+	} {
+		before := c.count(ServerError)
+		c.send(ClientItemCreate, ClientEvent{Item: item, EventID: name})
+		if refused := c.next(ServerError, before+1).Error; refused.Code != CodeInvalidEvent || refused.Type != ErrorInvalidRequest || refused.EventID != name {
+			t.Fatalf("%s: %+v", name, refused)
+		}
+	}
+
+	first := c.items()[0].ID
+	c.send(ClientItemDelete, ClientEvent{ItemID: first})
+	if gone := c.next(ServerItemDeleted, 1); gone.ItemID != first || len(c.items()) != 3 {
+		t.Fatalf("deleted %+v, left %+v", gone, c.items())
+	}
+}
+
+func TestOnRequestATurnIsAnsweredOnlyWhenTheClientAsks(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Both noted."}}}
+	c := newClient(t, up, `{"respond":"on_request"}`)
+	c.say(up, "First thing.")
+	c.say(up, "Second thing.")
+	c.next(ServerItemDone, 2)
+	if len(up.requests) != 0 || c.count(ServerResponseCreated) != 0 {
+		t.Fatalf("a turn was answered unasked: %v", c.types())
+	}
+	c.send(ClientResponseCreate, ClientEvent{})
+	c.playAll(1)
+	if got := c.history(); !slices.Equal(got, []string{"user:First thing. Second thing.", "assistant:Both noted."}) {
 		t.Fatalf("history %q", got)
 	}
 }
 
 func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Spoken by the other voice."}}}
-	c := newClient(t, up, nil)
-	fast, model := 9.0, "voxtral-tts"
-	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: &ConfigUpdate{Speed: &fast}})
-	if refused := c.next(ServerError, 1); refused.Scope != scopeConfig || !strings.Contains(refused.Message, "speed") {
-		t.Fatalf("refusal %+v", refused)
+	c := newClient(t, up, "")
+	for field, settings := range map[string]string{
+		"speed":               `{"audio":{"output":{"speed":9}}}`,
+		"assistant_name":      `{"assistant_name":""}`,
+		"respond":             `{"respond":"sometimes"}`,
+		"interruptions":       `{"interruptions":"speech"}`,
+		`"gate"`:              `{"gate":true}`,
+		"eagerness":           `{"audio":{"input":{"turn_detection":{"type":"semantic_vad","eagerness":"eager"}}}}`,
+		"silence_duration":    `{"audio":{"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":20}}}}`,
+		"the setting respond": `{"audio":{"input":{"turn_detection":{"type":"server_vad","create_response":false}}}}`,
+		"interruptions ":      `{"audio":{"input":{"turn_detection":{"type":"semantic_vad","interrupt_response":false}}}}`,
+		"16000":               `{"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}}}}`,
+		"function":            `{"tools":[{"type":"function"}]}`,
+	} {
+		before := c.count(ServerError)
+		c.update(settings)
+		if refused := c.next(ServerError, before+1).Error; refused.Code != CodeInvalidSettings || !strings.Contains(refused.Message, strings.TrimSpace(field)) {
+			t.Fatalf("refusal of %s: %+v", settings, refused)
+		}
 	}
-	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: &ConfigUpdate{SpeechModel: &model}})
-	if updated := c.next(ServerSessionUpdated, 1).Config; updated.Speed != DefaultSpeed || updated.Voice != defaultVoices[model] {
-		t.Fatalf("configuration %+v", updated)
+	if c.count(ServerSessionUpdated) != 0 {
+		t.Fatalf("a refused setting changed the session: %v", c.types())
+	}
+
+	c.update(`{"audio":{"output":{"model":"voxtral-tts"},"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":800}}}}`)
+	updated := c.next(ServerSessionUpdated, 1).Session
+	if updated.Audio.Output.Speed != DefaultSpeed || updated.Audio.Output.Voice != defaultVoices["voxtral-tts"] ||
+		*updated.Audio.Input.TurnDetection != (TurnDetection{Type: TurnSilence, Threshold: startThreshold, PrefixPaddingMS: 320, SilenceDurationMS: 800}) {
+		t.Fatalf("settings %+v with %+v", updated, updated.Audio.Input.TurnDetection)
 	}
 	c.say(up, "Hello")
 	c.playAll(1)
-	if spoken := up.spoken[0]; spoken.Model != model || spoken.Voice != defaultVoices[model] {
+	if spoken := up.spoken[0]; spoken.Model != "voxtral-tts" || spoken.Voice != defaultVoices["voxtral-tts"] {
 		t.Fatalf("speech request %+v", spoken)
+	}
+	if len(up.judged()) != 0 {
+		t.Fatalf("a turn that silence ends was judged: %+v", up.judged())
+	}
+
+	c.update(`{"audio":{"input":{"turn_detection":null}}}`)
+	if updated := c.next(ServerSessionUpdated, 2).Session; updated.Audio.Input.TurnDetection != nil {
+		t.Fatalf("settings %+v", updated.Audio.Input)
 	}
 }
 
 const (
-	testAddressed = 0.9
-	testSideTalk  = 0.1
+	testYes = 0.9
+	testNo  = 0.1
 )
 
-// byName is a gate that finds a turn meant for the assistant when the turn
-// names it.
-func byName(_ context.Context, request DecisionRequest) (float64, error) {
-	if strings.Contains(request.Input, gateLatest+DefaultName) {
-		return testAddressed, nil
+// byName is a decision model that finds a turn meant for the assistant when
+// the turn names it, and every turn finished.
+func byName(_ context.Context, request DecisionRequest) (map[string]float64, error) {
+	answers := map[string]float64{questionComplete: testYes, questionAddressed: testNo}
+	if strings.Contains(request.Input, latestLine+DefaultAssistantName) {
+		answers[questionAddressed] = testYes
 	}
-	return testSideTalk, nil
+	return answers, nil
 }
 
-func gated() *ConfigUpdate {
-	on := true
-	return &ConfigUpdate{Gate: &on}
-}
+const inARoom = `{"respond":"when_addressed"}`
 
-func TestGateLeavesSideTalkUnansweredAndInTheConversation(t *testing.T) {
+func TestTalkBetweenPeopleIsLeftUnansweredAndInTheConversation(t *testing.T) {
 	up := &stubUpstream{decide: byName, turns: []stubTurn{{text: "Nobody asked me."}, {text: "It is noon."}, {text: "Typed answer."}}}
-	c := newClient(t, up, gated())
+	c := newClient(t, up, inARoom)
 	c.say(up, "Did you lock the door?")
 
-	passed := c.next(ServerTurnPassed, 1)
-	if passed.Turn != 1 || passed.Reason != passedNotAddressed || passed.Probability == nil || *passed.Probability != testSideTalk {
-		t.Fatalf("passed turn %+v", passed)
+	skipped := c.next(ServerResponseSkipped, 1)
+	if skipped.ItemID != c.items()[0].ID || skipped.Reason != SkippedNotAddressed || *skipped.Judgment.Addressed != testNo {
+		t.Fatalf("skipped turn %+v with %+v", skipped, skipped.Judgment)
 	}
-	if c.count(ServerResponseStart)+c.count(ServerResponseText) != 0 || len(up.spoken) != 0 {
+	if c.count(ServerResponseCreated)+c.count(ServerTextDelta) != 0 || len(up.spoken) != 0 {
 		t.Fatalf("a reply to side talk was shown or spoken: %v, %+v", c.types(), up.spoken)
 	}
 	if got := c.history(); !slices.Equal(got, []string{"user:Did you lock the door?"}) {
 		t.Fatalf("history %q", got)
 	}
 
-	c.say(up, DefaultName+", what time is it?")
+	c.say(up, DefaultAssistantName+", what time is it?")
 	c.playAll(1)
-	if start := c.next(ServerResponseStart, 1); start.Turn != 2 || !start.Merged || start.Probability == nil || *start.Probability != testAddressed {
-		t.Fatalf("reply start %+v", start)
+	if created := c.next(ServerResponseCreated, 1).Response; *created.Judgment.Addressed != testYes || created.Status != StatusInProgress {
+		t.Fatalf("reply %+v with %+v", created, created.Judgment)
 	}
-	want := []string{"user:Did you lock the door?\n" + DefaultName + ", what time is it?", "assistant:It is noon."}
+	want := []string{"user:Did you lock the door?\n" + DefaultAssistantName + ", what time is it?", "assistant:It is noon."}
 	if got := c.history(); !slices.Equal(got, want) {
 		t.Fatalf("history %q", got)
 	}
-	if input := up.decisions[1].Input; !strings.HasSuffix(input, "\nDid you lock the door?\n"+gateLatest+DefaultName+", what time is it?") {
-		t.Fatalf("the gate read %q", input)
+	judged := up.judged()[1]
+	if !strings.HasSuffix(judged.Input, "\nDid you lock the door?\n"+latestLine+DefaultAssistantName+", what time is it?") ||
+		!strings.HasPrefix(judged.Input, fmt.Sprintf(roomHeader, DefaultAssistantName)) || judged.Model != decisionModel || len(judged.Questions) != 2 {
+		t.Fatalf("the decision model read %+v", judged)
 	}
-	if instructions := deref(up.requests[1].Messages[0].Content); !strings.Contains(instructions, DefaultName) {
+	if instructions := deref(up.requests[1].Messages[0].Content); !strings.Contains(instructions, DefaultAssistantName) {
 		t.Fatalf("the reply model was not told its name: %q", instructions)
 	}
 
-	c.session.Handle(ClientEvent{Type: ClientText, Text: "A typed question"})
+	c.typed("A typed question")
 	c.playAll(2)
-	if len(up.decisions) != 2 {
-		t.Fatalf("the gate judged a typed turn: %+v", up.decisions)
+	if len(up.judged()) != 2 {
+		t.Fatalf("a typed turn was judged: %+v", up.judged())
 	}
 }
 
-func TestGateHoldsAReplyUntilItsVerdict(t *testing.T) {
+func TestReplyIsHeldUntilTheVerdictOnItsTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		verdict := make(chan float64)
 		call := ToolCall{ID: "call_1", Type: "function", Function: ToolFunction{Name: "save_note", Arguments: "{}"}}
 		up := &stubUpstream{turns: []stubTurn{{reasoning: "Noon.", text: "It is noon."}, {calls: []ToolCall{call}}}}
-		up.decide = func(ctx context.Context, _ DecisionRequest) (float64, error) {
+		up.decide = func(ctx context.Context, _ DecisionRequest) (map[string]float64, error) {
 			select {
 			case probability := <-verdict:
-				return probability, nil
+				return map[string]float64{questionAddressed: probability, questionComplete: testYes}, nil
 			case <-ctx.Done():
-				return 0, ctx.Err()
+				return nil, ctx.Err()
 			}
 		}
-		c := newClient(t, up, gated())
+		c := newClient(t, up, inARoom)
 		shown := func() int {
-			return c.count(ServerResponseStart) + c.count(ServerResponseReasoning) + c.count(ServerResponseText) + c.count(ServerToolCall)
+			return c.count(ServerResponseCreated) + c.count(ServerReasoningDelta) + c.count(ServerTextDelta) + c.count(ServerFunctionCall) + c.count(ServerAudioDelta)
 		}
 
 		c.say(up, "What time is it?")
@@ -542,9 +744,9 @@ func TestGateHoldsAReplyUntilItsVerdict(t *testing.T) {
 		if len(up.requests) != 1 || shown() != 0 || len(up.spoken) != 0 {
 			t.Fatalf("before the verdict: %d model requests, events %v, speech %+v", len(up.requests), c.types(), up.spoken)
 		}
-		verdict <- testAddressed
-		if done := c.playAll(1).Done; done.TextHeard != "It is noon." || done.TimingsMS["gate_done"] > done.TimingsMS["first_sentence"] {
-			t.Fatalf("summary %+v", done)
+		verdict <- testYes
+		if done := c.playAll(1).Metrics; done.TextHeard != "It is noon." || done.TimingsMS["admitted"] > done.TimingsMS["first_sentence"] {
+			t.Fatalf("metrics %+v", done)
 		}
 
 		before := shown()
@@ -553,77 +755,115 @@ func TestGateHoldsAReplyUntilItsVerdict(t *testing.T) {
 		if len(up.requests) != 2 || shown() != before {
 			t.Fatalf("before the verdict: %d model requests, events %v", len(up.requests), c.types())
 		}
-		verdict <- testSideTalk
-		c.next(ServerTurnPassed, 1)
+		verdict <- testNo
+		c.next(ServerResponseSkipped, 1)
 		want := []string{"user:What time is it?", "assistant:It is noon.", "user:Write that down, Sam."}
 		if got := c.history(); shown() != before || !slices.Equal(got, want) {
-			t.Fatalf("a passed turn left a trace: events %v, history %q", c.types(), got)
+			t.Fatalf("a skipped turn left a trace: events %v, history %q", c.types(), got)
 		}
 	})
 }
 
-func TestGateWithoutAVerdictAnswersOnlyWhenNamed(t *testing.T) {
+func TestWithoutAVerdictOnlyATurnThatNamesTheAssistantIsAnswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := &stubUpstream{turns: []stubTurn{{text: "Unheard."}, {text: "Unheard."}, {text: "It is noon."}}}
-		up.decide = func(ctx context.Context, _ DecisionRequest) (float64, error) {
+		up.decide = func(ctx context.Context, _ DecisionRequest) (map[string]float64, error) {
 			<-ctx.Done()
-			return 0, ctx.Err()
+			return nil, ctx.Err()
 		}
-		c := newClient(t, up, gated())
+		c := newClient(t, up, inARoom)
 
 		c.say(up, "What time is it?")
-		if passed := c.next(ServerTurnPassed, 1); passed.Reason != passedLate || passed.Probability != nil {
-			t.Fatalf("passed turn %+v", passed)
+		if skipped := c.next(ServerResponseSkipped, 1); skipped.Reason != SkippedNotAddressed || skipped.Judgment.Addressed != nil || skipped.Judgment.Note != noteLate {
+			t.Fatalf("skipped turn %+v with %+v", skipped, skipped.Judgment)
 		}
 
 		c.say(up, "Is it late?")
 		synctest.Wait()
-		c.say(up, DefaultName+", what time is it?")
-		if passed := c.next(ServerTurnPassed, 2); passed.Turn != 2 || passed.Reason != passedNextTurn {
-			t.Fatalf("passed turn %+v", passed)
+		c.say(up, DefaultAssistantName+", what time is it?")
+		if skipped := c.next(ServerResponseSkipped, 2); skipped.ItemID != c.items()[1].ID || skipped.Reason != SkippedTurnContinued {
+			t.Fatalf("skipped turn %+v", skipped)
 		}
 		c.playAll(1)
-		if start := c.next(ServerResponseStart, 1); start.Turn != 3 || start.Reason != spokeNamed+passedLate || start.Probability != nil {
-			t.Fatalf("reply start %+v", start)
+		if created := c.next(ServerResponseCreated, 1).Response; created.Judgment.Note != noteNamed+noteLate || created.Judgment.Addressed != nil {
+			t.Fatalf("reply %+v with %+v", created, created.Judgment)
+		}
+		// The turn that was cut short is judged with what followed it.
+		if input := up.judged()[2].Input; !strings.HasSuffix(input, "\nWhat time is it?\n"+latestLine+"Is it late? "+DefaultAssistantName+", what time is it?") {
+			t.Fatalf("the decision model read %q", input)
 		}
 	})
 }
 
-func TestGateReadsAsManyEarlierLinesAsItsContext(t *testing.T) {
-	up := &stubUpstream{decide: byName, turns: []stubTurn{{text: "Unheard."}, {text: "Unheard."}, {text: "Unheard."}}}
-	on, lines := true, 1
-	c := newClient(t, up, &ConfigUpdate{Gate: &on, GateContext: &lines})
-	for number, line := range []string{"First line.", "Second line.", "Third line."} {
-		c.say(up, line)
-		c.next(ServerTurnPassed, number+1)
-	}
-	want := fmt.Sprintf(gateHeader, DefaultName) + "\nSecond line.\n" + gateLatest + "Third line."
-	if input := up.decisions[2].Input; input != want {
-		t.Fatalf("the gate read %q, want %q", input, want)
-	}
-}
-
-func TestGateSettingsAreChecked(t *testing.T) {
-	c := newClient(t, &stubUpstream{}, nil)
-	if config := c.next(ServerSessionReady, 1).Config; config.Gate || config.GateModel != DefaultGateModel || config.GateThreshold != DefaultGateThreshold ||
-		config.GateContext != DefaultGateContext || config.Name != DefaultName {
-		t.Fatalf("configuration %+v", config)
-	}
-	zero, name, lines := 0.0, "", maxGateContext+1
-	for field, update := range map[string]*ConfigUpdate{"gate_threshold": {GateThreshold: &zero}, "gate_context": {GateContext: &lines}, "name": {Name: &name}} {
-		c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: update})
-		if refused := c.next(ServerError, c.count(ServerError)); refused.Scope != scopeConfig || !strings.Contains(refused.Message, field) {
-			t.Fatalf("refusal of %s: %+v", field, refused)
+func TestUnfinishedTurnIsGivenTimeToGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unfinished := func(_ context.Context, request DecisionRequest) (map[string]float64, error) {
+			if strings.HasSuffix(request.Input, "and") {
+				return map[string]float64{questionComplete: testNo}, nil
+			}
+			return map[string]float64{questionComplete: testYes}, nil
 		}
+		up := &stubUpstream{decide: unfinished, turns: []stubTurn{{text: "Milk it is."}, {text: "Unheard."}, {text: "Bread and jam."}}}
+		c := newClient(t, up, "")
+		hold := eagerness[EagernessAuto].hold - eagerness[EagernessAuto].end
+
+		// Nothing follows: the reply is heard once the turn has had its time.
+		began := time.Now()
+		c.say(up, "I need milk and")
+		synctest.Wait()
+		if c.count(ServerResponseCreated) != 0 || len(up.requests) != 1 {
+			t.Fatalf("a turn that does not sound finished was answered at once: %v", c.types())
+		}
+		created := c.next(ServerResponseCreated, 1).Response
+		if waited := time.Since(began); waited != hold || !created.Judgment.Held || *created.Judgment.Complete != testNo {
+			t.Fatalf("after %v: %+v", waited, created.Judgment)
+		}
+		c.playAll(1)
+
+		// The caller goes on: the reply is dropped unseen, and the next one
+		// answers both parts.
+		c.say(up, "I also need bread and")
+		synctest.Wait()
+		time.Sleep(hold / 2)
+		c.session.interrupt(c.session.reply, ReasonTurnDetected)
+		if skipped := c.next(ServerResponseSkipped, 1); skipped.Reason != SkippedTurnContinued || !skipped.Judgment.Held {
+			t.Fatalf("skipped turn %+v with %+v", skipped, skipped.Judgment)
+		}
+		c.say(up, "jam.")
+		if done := c.playAll(2); done.Judgment.Held || done.Metrics.TextHeard != "Bread and jam." {
+			t.Fatalf("reply %+v with %+v", done.Judgment, done.Metrics)
+		}
+		if input := up.judged()[2].Input; !strings.HasSuffix(input, "(assistant): Milk it is.\n"+latestLine+"I also need bread and jam.") {
+			t.Fatalf("the decision model read %q", input)
+		}
+		want := []string{"user:I need milk and", "assistant:Milk it is.", "user:I also need bread and jam.", "assistant:Bread and jam."}
+		if got := c.history(); !slices.Equal(got, want) {
+			t.Fatalf("history %q", got)
+		}
+	})
+}
+
+func TestTheDecisionModelReadsOnlyTheLastLines(t *testing.T) {
+	up := &stubUpstream{decide: byName}
+	c := newClient(t, up, inARoom)
+	var lines []string
+	for number := range contextLines + 2 {
+		line := fmt.Sprintf("Line %d.", number)
+		lines = append(lines, line)
+		up.turns = append(up.turns, stubTurn{text: "Unheard."})
+		c.say(up, line)
+		c.next(ServerResponseSkipped, number+1)
+	}
+	last := len(lines) - 1
+	want := fmt.Sprintf(roomHeader, DefaultAssistantName) + "\n" + strings.Join(lines[last-contextLines:last], "\n") + "\n" + latestLine + lines[last]
+	if input := up.judged()[last].Input; input != want {
+		t.Fatalf("the decision model read %q, want %q", input, want)
 	}
 }
 
-func diarized() *ConfigUpdate {
-	on := true
-	return &ConfigUpdate{Diarize: &on}
-}
+const manySpeakers = `{"multiple_speakers":true}`
 
-func TestDiarizedTurnsNameTheirSpeakers(t *testing.T) {
+func TestTurnsOfSeveralSpeakersNameThem(t *testing.T) {
 	up := &stubUpstream{
 		turns: []stubTurn{{text: "Hello."}, {text: "Noon."}, {text: "Typed answer."}},
 		voices: []Voices{
@@ -633,18 +873,18 @@ func TestDiarizedTurnsNameTheirSpeakers(t *testing.T) {
 			{Seconds: []float64{1, 0, 0.2}}, {Seconds: []float64{0.2, 0.9}},
 		},
 	}
-	c := newClient(t, up, diarized())
+	c := newClient(t, up, manySpeakers)
 	c.say(up, "Hello there.")
 	c.playAll(1)
-	if final := c.next(ServerTranscriptFinal, 1); final.Text != "Hello there." || !slices.Equal(final.Speakers, []int{2}) {
-		t.Fatalf("first turn %+v", final)
+	if said := c.next(ServerTranscriptCompleted, 1); said.Transcript != "Hello there." || !slices.Equal(said.Speakers, []int{2}) {
+		t.Fatalf("first turn %+v", said)
 	}
 	c.say(up, "What time is it?", "About noon?")
 	c.playAll(2)
-	if final := c.next(ServerTranscriptFinal, 2); !slices.Equal(final.Speakers, []int{1, 2}) {
-		t.Fatalf("second turn %+v", final)
+	if said := c.next(ServerTranscriptCompleted, 2); !slices.Equal(said.Speakers, []int{1, 2}) || !slices.Equal(c.items()[2].Speakers, []int{1, 2}) {
+		t.Fatalf("second turn %+v, kept as %+v", said, c.items()[2])
 	}
-	c.session.Handle(ClientEvent{Type: ClientText, Text: "A typed question"})
+	c.typed("A typed question")
 	c.playAll(3)
 
 	want := []string{
@@ -652,8 +892,8 @@ func TestDiarizedTurnsNameTheirSpeakers(t *testing.T) {
 		"user:Speakers 1 and 2: What time is it? About noon?", "assistant:Noon.",
 		"user:A typed question", "assistant:Typed answer.",
 	}
-	if got := c.history(); !slices.Equal(got, want) {
-		t.Fatalf("history %q", got)
+	if got := c.history(); !slices.Equal(got, want) || !slices.Equal(content(up.requests[2].Messages[1:]), want[:5]) {
+		t.Fatalf("history %q, and the model read %q", got, content(up.requests[2].Messages))
 	}
 	if instructions := deref(up.requests[0].Messages[0].Content); !strings.HasSuffix(instructions, speakerInstructions) {
 		t.Fatalf("the reply model was not told about the labels: %q", instructions)
@@ -662,26 +902,25 @@ func TestDiarizedTurnsNameTheirSpeakers(t *testing.T) {
 		t.Fatalf("the diarizer got %d bytes of the three stretches", heard)
 	}
 
-	off := false
-	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: &ConfigUpdate{Diarize: &off}})
-	if updated := c.next(ServerSessionUpdated, 1); updated.Config.Diarize || !up.diarizer.closed {
-		t.Fatalf("switched off: config %+v, diarizer closed %v", updated.Config, up.diarizer.closed)
+	c.update(`{"multiple_speakers":false}`)
+	if updated := c.next(ServerSessionUpdated, 1); updated.Session.MultipleSpeakers || !up.diarizer.closed {
+		t.Fatalf("switched off: settings %+v, diarizer closed %v", updated.Session, up.diarizer.closed)
 	}
 }
 
 func TestATurnWaitsOnlyBrieflyForItsSpeakers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}, voices: []Voices{}}
-		c := newClient(t, up, diarized())
+		c := newClient(t, up, manySpeakers)
 		began := time.Now()
 		c.say(up, "Hello there.")
 		synctest.Wait()
-		if c.count(ServerTranscriptFinal) != 0 {
+		if c.count(ServerTranscriptCompleted) != 0 {
 			t.Fatal("the turn did not wait for its speakers")
 		}
-		final := c.next(ServerTranscriptFinal, 1)
-		if waited := time.Since(began); waited != speakerWait || final.Speakers != nil {
-			t.Fatalf("after %v: %+v", waited, final)
+		said := c.next(ServerTranscriptCompleted, 1)
+		if waited := time.Since(began); waited != speakerWait || said.Speakers != nil {
+			t.Fatalf("after %v: %+v", waited, said)
 		}
 		c.playAll(1)
 		if got := c.history(); !slices.Equal(got, []string{"user:Hello there.", "assistant:Hello."}) {
@@ -690,17 +929,17 @@ func TestATurnWaitsOnlyBrieflyForItsSpeakers(t *testing.T) {
 	})
 }
 
-func TestDiarizeNeedsADiarizer(t *testing.T) {
+func TestSeveralSpeakersNeedADiarizer(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}}
-	c := newClient(t, up, diarized())
-	if ready := c.next(ServerSessionReady, 1); ready.Config.Diarize {
-		t.Fatalf("a session without a diarizer opened with %+v", ready.Config)
+	c := newClient(t, up, manySpeakers)
+	if created := c.next(ServerSessionCreated, 1); created.Session.MultipleSpeakers {
+		t.Fatalf("a session without a diarizer opened with %+v", created.Session)
 	}
-	if failed := c.next(ServerError, 1); failed.Scope != scopeDiarizer || failed.Message != noDiarizer {
+	if failed := c.next(ServerError, 1).Error; failed.Code != CodeDiarization || failed.Type != ErrorServer || failed.Message != noDiarizer {
 		t.Fatalf("error %+v", failed)
 	}
-	c.session.Handle(ClientEvent{Type: ClientSessionUpdate, Session: diarized()})
-	if failed := c.next(ServerError, 2); failed.Scope != scopeConfig || failed.Message != noDiarizer || c.count(ServerSessionUpdated) != 0 {
+	c.update(manySpeakers)
+	if failed := c.next(ServerError, 2).Error; failed.Code != CodeInvalidSettings || failed.Message != noDiarizer || c.count(ServerSessionUpdated) != 0 {
 		t.Fatalf("error %+v, events %v", failed, c.types())
 	}
 	c.say(up, "Hello there.")
@@ -710,39 +949,26 @@ func TestDiarizeNeedsADiarizer(t *testing.T) {
 	}
 }
 
-func TestGateReadsLinesWithoutTheirSpeakers(t *testing.T) {
+func TestTheDecisionModelReadsLinesWithoutTheirSpeakers(t *testing.T) {
 	up := &stubUpstream{
 		decide: byName, turns: []stubTurn{{text: "Unheard."}, {text: "It is noon."}},
 		voices: []Voices{{Seconds: []float64{1}}, {Seconds: []float64{0.4, 1.5}}},
 	}
-	on := true
-	c := newClient(t, up, &ConfigUpdate{Gate: &on, Diarize: &on})
+	c := newClient(t, up, `{"respond":"when_addressed","multiple_speakers":true}`)
 	c.say(up, "Did you lock the door?")
-	c.next(ServerTurnPassed, 1)
-	c.say(up, DefaultName+", what time is it?")
+	c.next(ServerResponseSkipped, 1)
+	c.say(up, DefaultAssistantName+", what time is it?")
 	c.playAll(1)
 
-	want := []string{"user:Speaker 1: Did you lock the door?\nSpeakers 2 and 1: " + DefaultName + ", what time is it?", "assistant:It is noon."}
-	if got := c.history(); !slices.Equal(got, want) {
-		t.Fatalf("history %q", got)
+	want := []string{"user:Speaker 1: Did you lock the door?\nSpeakers 2 and 1: " + DefaultAssistantName + ", what time is it?", "assistant:It is noon."}
+	if got := c.history(); !slices.Equal(got, want) || !slices.Equal(content(up.requests[1].Messages[1:]), want[:1]) {
+		t.Fatalf("history %q, and the model read %q", got, content(up.requests[1].Messages))
 	}
-	if input := up.decisions[1].Input; !strings.HasSuffix(input, "\nDid you lock the door?\n"+gateLatest+DefaultName+", what time is it?") {
-		t.Fatalf("the gate read %q", input)
+	if input := up.judged()[1].Input; !strings.HasSuffix(input, "\nDid you lock the door?\n"+latestLine+DefaultAssistantName+", what time is it?") {
+		t.Fatalf("the decision model read %q", input)
 	}
 	instructions := deref(up.requests[1].Messages[0].Content)
 	if strings.Contains(instructions, roomUnlabeled) || !strings.HasSuffix(instructions, speakerInstructions) {
 		t.Fatalf("instructions %q", instructions)
-	}
-}
-
-func TestSpeakerLabelsAreTakenOffAgain(t *testing.T) {
-	for _, speakers := range [][]int{{1}, {2, 1}, {3, 1, 12}} {
-		line := speakerLabel(speakers) + "Speaker 9: said the sign."
-		if got := speakerPrefix.ReplaceAllString(line, ""); got != "Speaker 9: said the sign." {
-			t.Errorf("speakers %v: %q became %q", speakers, line, got)
-		}
-	}
-	if plain := "Speakers of the house: order."; speakerPrefix.MatchString(plain) || speakerLabel(nil) != "" {
-		t.Errorf("a line without a label was taken for one, or no speakers got a label")
 	}
 }

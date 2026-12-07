@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -13,19 +14,7 @@ const (
 	// transcriptWait is how long a turn waits for a segment's transcript.
 	transcriptWait = 8 * time.Second
 
-	scopeProtocol   = "protocol"
-	scopeConfig     = "config"
-	scopeRecognizer = "recognizer"
-	scopeDiarizer   = "diarizer"
-	scopeResponse   = "response"
-
-	sourceSpoken = "spoken"
-	sourceTyped  = "typed"
-
 	reasonNewTurn = "new_turn"
-	reasonStop    = "stop"
-	reasonBargeIn = "barge_in"
-	reasonClient  = "client"
 )
 
 // Session is one caller's conversation.
@@ -39,19 +28,33 @@ type Session struct {
 	flow  chan struct{}
 	tasks sync.WaitGroup
 
-	mu         sync.Mutex
-	config     Config
-	history    []Message
+	// hearing is held while the caller's audio is taken in. It is taken
+	// before mu, never after.
+	hearing sync.Mutex
+	ear     ear
+	// finishing closes once the last turn that ended is dealt with.
+	finishing chan struct{}
+
+	mu       sync.Mutex
+	settings Settings
+	// items is the conversation as the caller heard it.
+	items      []Item
+	itemCount  int
 	recognizer Transcriber
-	// diarizer is set while the configuration asks for speakers.
+	// diarizer is set while the settings ask for speakers.
 	diarizer Diarizer
 	turn     *turn
-	turns    int
 	// owners holds the turn of each segment whose transcript is pending,
 	// oldest first: the recognizer answers in order.
 	owners  []*turn
 	reply   *reply
 	replies int
+	// continued counts the spoken turns at the end of the conversation that
+	// a reply nobody heard has answered: the next turn goes on from them.
+	continued int
+	// returned is set by a function's output, which lets its reply go on: a
+	// response.create that follows it asks for nothing more.
+	returned bool
 	// leveled is the voice whose last sentence ended at the gain levelDB.
 	leveled string
 	levelDB float64
@@ -59,11 +62,19 @@ type Session struct {
 
 // turn is what a caller says before the assistant answers.
 type turn struct {
-	id       int
+	// item names the turn in the conversation.
+	item     string
 	open     bool // a segment is under way
 	segments []*segment
 	texts    []string
 	partial  string
+	// over is the reply that was being played when the turn's speech began,
+	// while the turn's words are to decide whether it stops the reply.
+	// judging is set while they are being judged, and judgedWords is how
+	// many of them the last verdict read.
+	over        *reply
+	judging     bool
+	judgedWords int
 }
 
 // segment is a stretch of speech whose transcript is pending.
@@ -79,39 +90,43 @@ type segment struct {
 // and must not block.
 func NewSession(ctx context.Context, up Upstream, emit func(ServerEvent)) *Session {
 	ctx, stop := context.WithCancel(ctx)
-	s := &Session{up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), config: DefaultConfig()}
-	return s
+	return &Session{up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), settings: DefaultSettings()}
 }
 
-// Start applies the configuration the session opens with and connects the
-// recognizer.
-func (s *Session) Start(initial *ConfigUpdate) error {
-	config, err := s.config.with(initial)
+// Start applies the settings the session opens with, as a session.update
+// gives them, and connects the recognizer.
+func (s *Session) Start(initial []byte) error {
+	update, err := parseUpdate(initial)
 	if err != nil {
 		return err
 	}
-	if initial != nil && initial.Messages != nil {
-		if err := validMessages(*initial.Messages); err != nil {
-			return err
-		}
-		s.history = slices.Clone(*initial.Messages)
+	settings, err := s.settings.with(update)
+	if err != nil {
+		return err
 	}
-	if config.Diarize {
+	asked := settings.MultipleSpeakers
+	if asked {
 		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
-		config.Diarize = s.diarizer != nil
+		settings.MultipleSpeakers = s.diarizer != nil
 	}
-	s.config = config
-	s.emit(ServerEvent{Type: ServerSessionReady, Config: &config})
-	if initial != nil && initial.Diarize != nil && *initial.Diarize && !config.Diarize {
-		s.fail(scopeDiarizer, noDiarizer)
+	s.settings = settings
+	s.listen(settings.Audio.Input.TurnDetection)
+	s.emit(ServerEvent{Type: ServerSessionCreated, Session: &settings})
+	if asked && !settings.MultipleSpeakers {
+		s.fail(CodeDiarization, noDiarizer, "")
 	}
-	s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
+	s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	return nil
 }
 
 // Close ends the conversation and drops everything it held.
 func (s *Session) Close() {
 	s.stop()
+	s.hearing.Lock()
+	if s.ear.idle != nil {
+		s.ear.idle.Stop()
+	}
+	s.hearing.Unlock()
 	s.mu.Lock()
 	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
@@ -123,54 +138,73 @@ func (s *Session) Close() {
 	}
 	s.tasks.Wait()
 	s.mu.Lock()
-	s.history, s.turn, s.owners, s.reply = nil, nil, nil, nil
+	s.items, s.turn, s.owners, s.reply = nil, nil, nil, nil
 	s.mu.Unlock()
 }
 
 // Handle acts on one event from the client. Events are handled in the order
 // the client sent them.
 func (s *Session) Handle(event ClientEvent) {
+	s.mu.Lock()
+	returned := s.returned
+	if event.Type != ClientAudioAppend {
+		s.returned = false
+	}
+	s.mu.Unlock()
 	switch event.Type {
 	case ClientSessionUpdate:
-		s.update(event.Session)
-	case ClientAudio:
-		s.audio(event.Audio)
-	case ClientSegmentEnd:
-		s.endSegment(!event.Discard)
-	case ClientTurnEnd:
-		s.endTurn()
-	case ClientText:
-		s.text(event.Text)
+		s.update(event)
+	case ClientAudioAppend:
+		s.append(event)
+	case ClientAudioCommit:
+		s.commit(event)
+	case ClientAudioClear:
+		s.hearing.Lock()
+		s.dropSpeech()
+		s.hearing.Unlock()
+	case ClientItemCreate:
+		s.createItem(event)
+	case ClientItemDelete:
+		s.deleteItem(event)
+	case ClientResponseCreate:
+		if !returned {
+			s.tasks.Go(func() { s.startReply(nil, false) })
+		}
 	case ClientResponseCancel:
 		s.cancel(event)
-	case ClientPlayback:
+	case ClientOutputStarted, ClientOutputStopped, ClientOutputCleared:
 		s.playback(event)
-	case ClientToolResult:
-		s.toolResult(event)
 	default:
-		s.fail(scopeProtocol, "unknown event type")
+		s.fail(CodeInvalidEvent, "unknown event type", event.EventID)
 	}
 }
 
-func (s *Session) fail(scope, message string) {
-	s.emit(ServerEvent{Type: ServerError, Scope: scope, Message: message})
+// fail tells the client of something that went wrong. event names the
+// client's event that caused it, when it has a name.
+func (s *Session) fail(code, message, event string) {
+	kind := ErrorServer
+	if code == CodeInvalidEvent || code == CodeInvalidSettings {
+		kind = ErrorInvalidRequest
+	}
+	s.emit(ServerEvent{Type: ServerError, Error: &Error{Type: kind, Code: code, Message: message, EventID: event}})
 }
 
-func (s *Session) update(update *ConfigUpdate) {
-	if update == nil {
-		s.fail(scopeConfig, "session.update needs a session object")
+func (s *Session) update(event ClientEvent) {
+	update, err := parseUpdate(event.Session)
+	if err == nil && update == nil {
+		err = errors.New("session.update needs a session object")
+	}
+	if err != nil {
+		s.fail(CodeInvalidSettings, err.Error(), event.EventID)
 		return
 	}
+	s.hearing.Lock()
+	defer s.hearing.Unlock()
 	s.mu.Lock()
-	config, err := s.config.with(update)
-	if err == nil && update.Messages != nil {
-		if err = validMessages(*update.Messages); err == nil && s.reply != nil && s.reply.status == statusRunning {
-			err = errReplyRunning
-		}
-	}
+	settings, err := s.settings.with(update)
 	var diarizer, closing Diarizer
-	if err == nil && config.Diarize != s.config.Diarize {
-		if closing = s.diarizer; config.Diarize {
+	if err == nil && settings.MultipleSpeakers != s.settings.MultipleSpeakers {
+		if closing = s.diarizer; settings.MultipleSpeakers {
 			if diarizer = s.up.Diarize(s.ctx, s.diarizerState); diarizer == nil {
 				err = errNoDiarizer
 			}
@@ -178,48 +212,40 @@ func (s *Session) update(update *ConfigUpdate) {
 	}
 	if err != nil {
 		s.mu.Unlock()
-		s.fail(scopeConfig, err.Error())
+		s.fail(CodeInvalidSettings, err.Error(), event.EventID)
 		return
 	}
-	if config.Diarize != s.config.Diarize {
+	if settings.MultipleSpeakers != s.settings.MultipleSpeakers {
 		s.diarizer = diarizer
 	}
-	reconnect := config.Transcriber != s.config.Transcriber
-	s.config = config
-	var history []Message
-	if update.Messages != nil {
-		s.history = slices.Clone(*update.Messages)
-		history = slices.Clone(s.history)
-	}
+	reconnect := settings.Audio.Input.Transcription.Model != s.settings.Audio.Input.Transcription.Model
+	detection, before := settings.Audio.Input.TurnDetection, s.settings.Audio.Input.TurnDetection
+	relisten := (detection == nil) != (before == nil) || (detection != nil && *detection != *before)
+	s.settings = settings
 	var previous Transcriber
 	if reconnect {
 		previous = s.recognizer
-		s.recognizer = s.up.Transcribe(s.ctx, config.Transcriber, s.partial, s.recognizerState)
+		s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	}
 	s.mu.Unlock()
+	if relisten {
+		s.listen(detection)
+	}
 	if previous != nil {
 		previous.Close()
 	}
 	if closing != nil {
 		closing.Close()
 	}
-	s.emit(ServerEvent{Type: ServerSessionUpdated, Config: &config})
-	if update.Messages != nil {
-		s.emit(ServerEvent{Type: ServerHistory, Messages: history, Reason: "set by the client"})
-	}
+	s.emit(ServerEvent{Type: ServerSessionUpdated, Session: &settings})
 }
 
 // audio adds speech to the segment under way, opening a turn and a segment
-// as needed.
+// as needed. Session.hearing is held.
 func (s *Session) audio(pcm []byte) {
-	if len(pcm) == 0 || len(pcm)%2 != 0 {
-		s.fail(scopeProtocol, "audio must be whole 16-bit samples")
-		return
-	}
 	s.mu.Lock()
 	if s.turn == nil {
-		s.turns++
-		s.turn = &turn{id: s.turns}
+		s.turn = &turn{item: s.newItemID()}
 	}
 	if !s.turn.open {
 		s.turn.open = true
@@ -276,7 +302,23 @@ func (s *Session) endSegment(keep bool) {
 	})
 }
 
+// commit ends the caller's turn where the client says, with turn detection
+// off.
+func (s *Session) commit(event ClientEvent) {
+	s.hearing.Lock()
+	defer s.hearing.Unlock()
+	s.mu.Lock()
+	detecting := s.settings.Audio.Input.TurnDetection != nil
+	s.mu.Unlock()
+	if detecting {
+		s.fail(CodeInvalidEvent, "the session ends turns itself: a commit takes turn detection set to null", event.EventID)
+		return
+	}
+	s.endTurn()
+}
+
 // endTurn answers what the caller said since the last reply began.
+// Session.hearing is held.
 func (s *Session) endTurn() {
 	s.endSegment(true)
 	s.mu.Lock()
@@ -286,25 +328,43 @@ func (s *Session) endTurn() {
 	if t == nil || len(t.segments) == 0 {
 		return
 	}
-	s.tasks.Go(func() { s.finishTurn(t) })
+	s.emit(ServerEvent{Type: ServerAudioCommitted, ItemID: t.item})
+	// Turns are finished in the order they were said.
+	before, done := s.finishing, make(chan struct{})
+	s.finishing = done
+	s.tasks.Go(func() {
+		defer close(done)
+		if before != nil {
+			select {
+			case <-before:
+			case <-s.ctx.Done():
+				return
+			}
+		}
+		s.finishTurn(t)
+	})
 }
 
 func (s *Session) finishTurn(t *turn) {
 	var texts []string
 	for _, pending := range t.segments {
 		timeout := time.NewTimer(transcriptWait)
+		var failure string
 		select {
 		case <-pending.done:
 			timeout.Stop()
+			if pending.err != nil {
+				failure = pending.err.Error()
+			}
 		case <-timeout.C:
-			s.emit(ServerEvent{Type: ServerError, Scope: scopeRecognizer, Turn: t.id, Message: "no transcript in time; the turn was dropped"})
-			return
+			failure = "no transcript in time"
 		case <-s.ctx.Done():
 			timeout.Stop()
 			return
 		}
-		if pending.err != nil {
-			s.emit(ServerEvent{Type: ServerError, Scope: scopeRecognizer, Turn: t.id, Message: pending.err.Error() + "; the turn was dropped"})
+		if failure != "" {
+			s.emit(ServerEvent{Type: ServerTranscriptFailed, ItemID: t.item,
+				Error: &Error{Type: ErrorServer, Code: CodeTranscription, Message: failure + "; the turn was dropped"}})
 			return
 		}
 		if pending.text != "" {
@@ -313,12 +373,34 @@ func (s *Session) finishTurn(t *turn) {
 	}
 	text := strings.Join(texts, " ")
 	if text == "" {
-		s.emit(ServerEvent{Type: ServerTurnDropped, Turn: t.id, Reason: "no words recognized"})
+		// Nothing was said: the turn is no part of the conversation.
+		s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item})
 		return
 	}
 	speakers := s.speakers(t)
-	s.emit(ServerEvent{Type: ServerTranscriptFinal, Turn: t.id, Text: text, Source: sourceSpoken, Speakers: speakers})
-	s.startReply(text, t.id, speakers)
+	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text, Speakers: speakers})
+	item := spokenItem(t.item, RoleUser, text, speakers)
+	s.mu.Lock()
+	respond := s.settings.Respond
+	s.mu.Unlock()
+	if judgment := s.aside(t, text); judgment != nil {
+		s.addItem(item)
+		s.emit(ServerEvent{Type: ServerResponseSkipped, ItemID: t.item, Reason: SkippedNotInterruption, Judgment: judgment})
+		return
+	}
+	if respond == RespondOnRequest {
+		s.addItem(item)
+		return
+	}
+	s.startReply(&item, true)
+}
+
+// addItem makes an item part of the conversation.
+func (s *Session) addItem(item Item) {
+	s.mu.Lock()
+	s.items = append(s.items, item)
+	s.mu.Unlock()
+	s.emit(ServerEvent{Type: ServerItemDone, Item: &item})
 }
 
 // speakers returns who spoke in a turn, as far as the diarizer says within
@@ -345,17 +427,78 @@ func (s *Session) speakers(t *turn) []int {
 	return heardSpeakers(stretches)
 }
 
-func (s *Session) text(text string) {
-	text = strings.TrimSpace(text)
-	if text == "" || utf8.RuneCountInString(text) > MaxTextRunes {
-		s.fail(scopeProtocol, "text must hold 1 to 2000 characters")
+// createItem adds an entry to the conversation: a typed turn, or an entry of
+// an earlier conversation. The output of a function a reply waits for goes
+// to that reply.
+func (s *Session) createItem(event ClientEvent) {
+	item := event.Item
+	if err := validItem(item); err != nil {
+		s.fail(CodeInvalidEvent, err.Error(), event.EventID)
 		return
 	}
-	s.emit(ServerEvent{Type: ServerTranscriptFinal, Text: text, Source: sourceTyped})
-	s.tasks.Go(func() { s.startReply(text, 0, nil) })
+	s.mu.Lock()
+	if item.Type == ItemFunctionOut {
+		var wait chan string
+		if s.reply != nil {
+			wait = s.reply.waits[item.CallID]
+		}
+		// An output is part of the conversation only after its call.
+		called := slices.ContainsFunc(s.items, func(other Item) bool { return other.Type == ItemFunctionCall && other.CallID == item.CallID })
+		answered := slices.ContainsFunc(s.items, func(other Item) bool { return other.Type == ItemFunctionOut && other.CallID == item.CallID })
+		if wait != nil || !called || answered {
+			s.returned = wait != nil
+			s.mu.Unlock()
+			if wait != nil {
+				select {
+				case wait <- *item.Output:
+				default:
+				}
+			}
+			return
+		}
+	}
+	var refusal string
+	switch {
+	case len(s.items) >= maxItems:
+		refusal = "the conversation is full"
+	case item.Type == ItemMessage && utf8.RuneCountInString(item.text()) > MaxTextRunes && item.Role == RoleUser && item.Content[0].Type == ContentInputText:
+		refusal = "a typed turn holds at most 2000 characters"
+	}
+	if refusal != "" {
+		s.mu.Unlock()
+		s.fail(CodeInvalidEvent, refusal, event.EventID)
+		return
+	}
+	added := *item
+	added.ID, added.Status, added.Speakers = s.newItemID(), ItemCompleted, slices.Clone(item.Speakers)
+	s.items = append(s.items, added)
+	s.continued = 0
+	s.mu.Unlock()
+	s.emit(ServerEvent{Type: ServerItemDone, Item: &added})
 }
 
-// partial shows the words of the oldest segment still being transcribed.
+func (s *Session) deleteItem(event ClientEvent) {
+	s.mu.Lock()
+	at := slices.IndexFunc(s.items, func(item Item) bool { return item.ID == event.ItemID })
+	running := s.reply != nil && s.reply.status == statusRunning
+	if at >= 0 && !running {
+		s.items = slices.Delete(s.items, at, at+1)
+		s.continued = 0
+	}
+	s.mu.Unlock()
+	switch {
+	case at < 0:
+		s.fail(CodeInvalidEvent, "the conversation has no such item", event.EventID)
+	case running:
+		s.fail(CodeInvalidEvent, errReplyRunning.Error(), event.EventID)
+	default:
+		s.emit(ServerEvent{Type: ServerItemDeleted, ItemID: event.ItemID})
+	}
+}
+
+// partial passes on the words of the oldest segment still being transcribed.
+// Words said over a reply are judged, as they come, for whether they are
+// meant to stop it.
 func (s *Session) partial(delta string) {
 	s.mu.Lock()
 	if len(s.owners) == 0 {
@@ -364,74 +507,70 @@ func (s *Session) partial(delta string) {
 	}
 	t := s.owners[0]
 	t.partial += delta
-	text := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
-	id := t.id
+	said := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
+	words := len(strings.Fields(said))
+	over := t.over
+	judge := over != nil && over.status == statusRunning && !t.judging && words >= t.judgedWords+judgeEveryWords
+	if judge {
+		t.judging, t.judgedWords = true, words
+	}
+	item := t.item
 	s.mu.Unlock()
-	s.emit(ServerEvent{Type: ServerTranscriptPartial, Turn: id, Text: text})
+	s.emit(ServerEvent{Type: ServerTranscriptDelta, ItemID: item, Delta: delta})
+	if judge {
+		s.tasks.Go(func() { s.judgeInterruption(t, over, said) })
+	}
 }
 
 func (s *Session) recognizerState(state, detail string) {
-	s.emit(ServerEvent{Type: ServerRecognizer, State: state, Message: detail})
+	s.emit(ServerEvent{Type: ServerServiceStatus, Service: ServiceTranscription, State: state, Message: detail})
 }
 
 func (s *Session) diarizerState(state, detail string) {
-	s.emit(ServerEvent{Type: ServerDiarizer, State: state, Message: detail})
+	s.emit(ServerEvent{Type: ServerServiceStatus, Service: ServiceDiarization, State: state, Message: detail})
 }
 
+// cancel stops the reply under way because the client asks.
 func (s *Session) cancel(event ClientEvent) {
 	s.mu.Lock()
 	r := s.reply
 	s.mu.Unlock()
-	if r == nil || r.id != event.Response {
+	if r == nil || (event.ResponseID != "" && r.id != event.ResponseID) {
 		return
 	}
-	reason := reasonClient
-	if event.Reason == reasonStop || event.Reason == reasonBargeIn {
-		reason = event.Reason
-	}
-	s.tasks.Go(func() { s.interrupt(r, reason, event.PlayedSamples) })
+	s.askInterrupt(r, ReasonClientCancelled)
 }
 
+// playback takes in where the client's player is with a reply's audio.
 func (s *Session) playback(event ClientEvent) {
 	s.mu.Lock()
 	r := s.reply
-	if r == nil || r.id != event.Response {
+	if r == nil || r.id != event.ResponseID {
 		s.mu.Unlock()
 		return
 	}
-	if event.PlayedSamples != nil {
-		r.played = max(r.played, min(*event.PlayedSamples, r.audioSamples))
-	}
-	if event.Started && !r.playbackStarted {
-		r.playbackStarted = true
-		r.markLocked("playback_started")
+	if event.AudioEndMS != nil {
+		r.played = max(r.played, min(*event.AudioEndMS*samplesPerMS, r.audioSamples))
 	}
 	played := r.played
-	s.mu.Unlock()
-	if event.Drained {
-		r.drainOnce.Do(func() { close(r.drained) })
+	switch event.Type {
+	case ClientOutputStarted:
+		if !r.playbackStarted {
+			r.playbackStarted, r.audible, r.audibleSince = true, true, time.Now()
+			r.markLocked("playback_started")
+		}
+	default:
+		r.audible = false
 	}
-	if event.Stopped {
+	s.mu.Unlock()
+	switch event.Type {
+	case ClientOutputStopped:
+		r.drainOnce.Do(func() { close(r.drained) })
+	case ClientOutputCleared:
 		select {
 		case r.stopped <- played:
 		default:
 		}
-	}
-}
-
-func (s *Session) toolResult(event ClientEvent) {
-	s.mu.Lock()
-	var wait chan string
-	if s.reply != nil {
-		wait = s.reply.waits[event.Call]
-	}
-	s.mu.Unlock()
-	if wait == nil {
-		return
-	}
-	select {
-	case wait <- event.Output:
-	default:
 	}
 }
 

@@ -2,7 +2,6 @@ package voice
 
 import (
 	"cmp"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,9 +23,6 @@ const (
 
 	noDiarizer = "this service has no diarizer"
 )
-
-// speakerPrefix matches what speakerLabel puts in front of a line.
-var speakerPrefix = regexp.MustCompile(`^Speakers? [0-9]+(?:(?:, [0-9]+)* and [0-9]+)?: `)
 
 // heardSpeakers returns who spoke in a turn, the one who spoke most first,
 // from how long each speaker spoke in its stretches.

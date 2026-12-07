@@ -16,9 +16,9 @@ type Upstream interface {
 	Chat(ctx context.Context, request ChatRequest, delta func(ChatDelta)) (ChatResult, error)
 	// Speak streams a sentence as OutputSampleRate PCM.
 	Speak(ctx context.Context, request SpeechRequest, audio func(pcm []byte)) error
-	// Decide returns how likely the answer to a yes-or-no question about a
-	// text is yes.
-	Decide(ctx context.Context, request DecisionRequest) (float64, error)
+	// Decide returns, for each yes-or-no question about a text, how likely
+	// its answer is yes, under the question's name.
+	Decide(ctx context.Context, request DecisionRequest) (map[string]float64, error)
 	// Diarize opens a diarizer that lasts until it is closed, or returns nil
 	// when the service has none. It calls state when its connection changes.
 	Diarize(ctx context.Context, state func(state, detail string)) Diarizer
@@ -81,7 +81,13 @@ type SpeechRequest struct {
 }
 
 type DecisionRequest struct {
-	Model    string
-	Input    string
-	Question string
+	Model     string
+	Input     string
+	Questions []Question
+}
+
+// Question is a yes-or-no question and the name its answer comes under.
+type Question struct {
+	Name         string
+	Instructions string
 }

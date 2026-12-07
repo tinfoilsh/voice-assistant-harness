@@ -1,8 +1,11 @@
-// Package voice runs a spoken conversation: it sends a caller's speech to the
-// recognizer, the words to the language model and the reply to the voice, and
-// keeps the conversation as the caller heard it. Nothing a caller says or
-// hears is logged or stored; a conversation lives in memory until its session
-// ends.
+// Package voice runs a spoken conversation: it finds the caller's turns in
+// the audio a client streams, sends their speech to the recognizer, the words
+// to the language model and the reply to the voice, and keeps the conversation
+// as the caller heard it. Nothing a caller says or hears is logged or stored;
+// a conversation lives in memory until its session ends.
+//
+// A client and a session exchange events named and shaped after OpenAI's
+// Realtime API where the two do the same thing.
 package voice
 
 import "encoding/json"
@@ -12,52 +15,148 @@ const (
 	InputSampleRate = 16000
 	// OutputSampleRate is the rate of the mono 16-bit PCM a client plays.
 	OutputSampleRate = 24000
+	// FormatPCM is the one audio format, in both directions.
+	FormatPCM = "audio/pcm"
 )
 
 // Events a client sends.
 const (
-	ClientSessionUpdate  = "session.update"
-	ClientAudio          = "audio"
-	ClientSegmentEnd     = "segment.end"
-	ClientTurnEnd        = "turn.end"
-	ClientText           = "text"
+	ClientSessionUpdate = "session.update"
+	// Audio of the microphone, all of it: the session finds the speech.
+	ClientAudioAppend = "input_audio_buffer.append"
+	// With turn detection off, commit ends the caller's turn and clear drops
+	// it. With it on, clear drops the speech under way.
+	ClientAudioCommit = "input_audio_buffer.commit"
+	ClientAudioClear  = "input_audio_buffer.clear"
+	// An item is a typed turn, the result of a function call, or an entry of
+	// an earlier conversation to continue.
+	ClientItemCreate     = "conversation.item.create"
+	ClientItemDelete     = "conversation.item.delete"
+	ClientResponseCreate = "response.create"
 	ClientResponseCancel = "response.cancel"
-	ClientPlayback       = "playback"
-	ClientToolResult     = "tool.result"
+	// The client's player reports where a reply's audio is: its first sample
+	// was played, all of it was, or it was stopped where the session asked.
+	ClientOutputStarted = "output_audio_buffer.started"
+	ClientOutputStopped = "output_audio_buffer.stopped"
+	ClientOutputCleared = "output_audio_buffer.cleared"
 )
 
 // Events a session sends.
 const (
-	ServerSessionReady      = "session.ready"
-	ServerSessionUpdated    = "session.updated"
-	ServerRecognizer        = "recognizer"
-	ServerDiarizer          = "diarizer"
-	ServerTranscriptPartial = "transcript.partial"
-	ServerTranscriptFinal   = "transcript.final"
-	ServerTurnDropped       = "turn.dropped"
-	ServerTurnPassed        = "turn.passed"
-	ServerResponseStart     = "response.start"
-	ServerResponseReasoning = "response.reasoning"
-	ServerResponseText      = "response.text"
-	ServerToolCall          = "tool.call"
-	ServerAudio             = "audio"
-	ServerAudioOnset        = "audio.onset"
-	ServerAudioEnd          = "audio.end"
-	ServerPlaybackStop      = "playback.stop"
-	ServerResponseDone      = "response.done"
-	ServerHistory           = "history"
-	ServerNotice            = "notice"
-	ServerError             = "error"
+	ServerSessionCreated      = "session.created"
+	ServerSessionUpdated      = "session.updated"
+	ServerSpeechStarted       = "input_audio_buffer.speech_started"
+	ServerSpeechStopped       = "input_audio_buffer.speech_stopped"
+	ServerAudioCommitted      = "input_audio_buffer.committed"
+	ServerTranscriptDelta     = "conversation.item.input_audio_transcription.delta"
+	ServerTranscriptCompleted = "conversation.item.input_audio_transcription.completed"
+	ServerTranscriptFailed    = "conversation.item.input_audio_transcription.failed"
+	// An item is done once it is part of the conversation, as it was heard.
+	ServerItemDone        = "conversation.item.done"
+	ServerItemDeleted     = "conversation.item.deleted"
+	ServerResponseCreated = "response.created"
+	ServerReasoningDelta  = "response.reasoning_text.delta"
+	ServerOutputItemAdded = "response.output_item.added"
+	ServerTextDelta       = "response.output_audio_transcript.delta"
+	ServerAudioDelta      = "response.output_audio.delta"
+	ServerAudioDone       = "response.output_audio.done"
+	ServerFunctionCall    = "response.function_call_arguments.done"
+	ServerResponseDone    = "response.done"
+	ServerError           = "error"
+	// Events the Realtime API does not have. A turn that gets no reply is
+	// skipped; clear asks the client's player to stop; a service's status is
+	// the state of its connection.
+	ServerResponseSkipped = "response.skipped"
+	ServerOutputClear     = "output_audio_buffer.clear"
+	ServerServiceStatus   = "service.status"
+)
+
+// When the assistant answers a spoken turn.
+const (
+	RespondAlways        = "always"
+	RespondWhenAddressed = "when_addressed"
+	RespondOnRequest     = "on_request"
+)
+
+// What speech does to a reply that is being played.
+const (
+	InterruptionsAnySpeech   = "any_speech"
+	InterruptionsIntentional = "intentional"
+	InterruptionsOff         = "off"
+)
+
+// How the end of a turn is found.
+const (
+	TurnSemantic = "semantic_vad"
+	TurnSilence  = "server_vad"
+
+	EagernessLow    = "low"
+	EagernessMedium = "medium"
+	EagernessHigh   = "high"
+	EagernessAuto   = "auto"
+)
+
+// Kinds of item and of their content.
+const (
+	ItemMessage      = "message"
+	ItemFunctionCall = "function_call"
+	ItemFunctionOut  = "function_call_output"
+
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+
+	ContentInputText   = "input_text"
+	ContentInputAudio  = "input_audio"
+	ContentOutputText  = "output_text"
+	ContentOutputAudio = "output_audio"
+
+	ItemCompleted  = "completed"
+	ItemIncomplete = "incomplete"
 )
 
 // How a reply ended.
 const (
-	StatusCompleted   = "completed"
-	StatusInterrupted = "interrupted"
-	StatusError       = "error"
+	StatusInProgress = "in_progress"
+	StatusCompleted  = "completed"
+	StatusCancelled  = "cancelled"
+	StatusFailed     = "failed"
+	StatusIncomplete = "incomplete"
+
+	// Why a reply was cancelled or is incomplete.
+	ReasonTurnDetected    = "turn_detected"
+	ReasonClientCancelled = "client_cancelled"
+	ReasonMaxOutputTokens = "max_output_tokens"
 )
 
-// Message is one entry of a conversation, in the chat completions format.
+// Why a turn got no reply.
+const (
+	SkippedNotAddressed    = "not_addressed"
+	SkippedTurnContinued   = "turn_continued"
+	SkippedNotInterruption = "not_an_interruption"
+)
+
+// Kinds and codes of error.
+const (
+	ErrorInvalidRequest = "invalid_request_error"
+	ErrorServer         = "server_error"
+
+	CodeInvalidEvent    = "invalid_event"
+	CodeInvalidSettings = "invalid_settings"
+	CodeTranscription   = "transcription_failed"
+	CodeDiarization     = "diarization_failed"
+	CodeResponse        = "response_failed"
+	// CodeSessionEnded comes last: the session is over.
+	CodeSessionEnded = "session_ended"
+)
+
+// Services whose status a session reports.
+const (
+	ServiceTranscription = "transcription"
+	ServiceDiarization   = "diarization"
+)
+
+// Message is one entry of a conversation as the language model reads it, in
+// the chat completions format.
 type Message struct {
 	Role       string     `json:"role"`
 	Content    *string    `json:"content"`
@@ -76,117 +175,254 @@ type ToolFunction struct {
 	Arguments string `json:"arguments"`
 }
 
-// Config is what a client chooses for its session. A reply uses the
-// configuration in place when it starts.
-type Config struct {
+// Settings are what a client chooses for its session. A reply uses the
+// settings in place when it starts.
+type Settings struct {
+	Type         string `json:"type"`
 	Instructions string `json:"instructions"`
-	// Model answers; ReasoningEffort is sent to it as given, and left out
+	// Model answers; Reasoning.Effort is sent to it as given, and left out
 	// when empty.
-	Model           string `json:"model"`
-	ReasoningEffort string `json:"reasoning_effort"`
-	// Transcriber is the realtime recognizer.
-	Transcriber string `json:"transcriber"`
-	// Voice settings: the speech model, one of its voices, and the playback
-	// speed.
-	SpeechModel string  `json:"speech_model"`
-	Voice       string  `json:"voice"`
-	Speed       float64 `json:"speed"`
-	// Tools are function definitions in the chat completions format. The
-	// client runs them and returns each result.
-	Tools []json.RawMessage `json:"tools"`
-	// Gate makes the assistant answer only the spoken turns meant for it:
-	// GateModel judges each turn, and the assistant speaks from the
-	// probability GateThreshold on. It reads the turn and the GateContext
-	// lines said before it. Name is what people call the assistant.
-	Gate          bool    `json:"gate"`
-	GateModel     string  `json:"gate_model"`
-	GateThreshold float64 `json:"gate_threshold"`
-	GateContext   int     `json:"gate_context"`
-	Name          string  `json:"name"`
-	// Diarize tells the people who speak apart by their voices: each spoken
-	// turn names its speakers, numbered in the order they were first heard.
-	Diarize bool `json:"diarize"`
+	Model     string    `json:"model"`
+	Reasoning Reasoning `json:"reasoning"`
+	// Tools are functions the client runs: it returns each call's result.
+	Tools []Tool `json:"tools"`
+	Audio Audio  `json:"audio"`
+
+	// The settings below are not in the Realtime API.
+
+	// AssistantName is what people call the assistant.
+	AssistantName string `json:"assistant_name"`
+	// MultipleSpeakers tells the people who speak apart by their voices:
+	// each spoken turn names its speakers, numbered in the order they were
+	// first heard.
+	MultipleSpeakers bool `json:"multiple_speakers"`
+	// Respond is when a spoken turn is answered: always, only when it is
+	// meant for the assistant, or only on a response.create.
+	Respond string `json:"respond"`
+	// Interruptions is what speech does to a reply that is being played: any
+	// speech stops it, only speech meant to stop or redirect it does, or
+	// the microphone is ignored until the reply ends.
+	Interruptions string `json:"interruptions"`
 }
 
-// ConfigUpdate changes the fields it names.
-type ConfigUpdate struct {
-	Instructions    *string            `json:"instructions,omitempty"`
-	Model           *string            `json:"model,omitempty"`
-	ReasoningEffort *string            `json:"reasoning_effort,omitempty"`
-	Transcriber     *string            `json:"transcriber,omitempty"`
-	SpeechModel     *string            `json:"speech_model,omitempty"`
-	Voice           *string            `json:"voice,omitempty"`
-	Speed           *float64           `json:"speed,omitempty"`
-	Tools           *[]json.RawMessage `json:"tools,omitempty"`
-	Gate            *bool              `json:"gate,omitempty"`
-	GateModel       *string            `json:"gate_model,omitempty"`
-	GateThreshold   *float64           `json:"gate_threshold,omitempty"`
-	GateContext     *int               `json:"gate_context,omitempty"`
-	Name            *string            `json:"name,omitempty"`
-	Diarize         *bool              `json:"diarize,omitempty"`
-	// Messages replaces the conversation so far, for a client that keeps it.
-	Messages *[]Message `json:"messages,omitempty"`
+type Reasoning struct {
+	Effort string `json:"effort"`
+}
+
+// Tool is a function definition: a name, what it does, and the JSON Schema of
+// its arguments.
+type Tool struct {
+	Type        string          `json:"type"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+type Audio struct {
+	Input  AudioInput  `json:"input"`
+	Output AudioOutput `json:"output"`
+}
+
+type AudioInput struct {
+	Format        Format        `json:"format"`
+	Transcription Transcription `json:"transcription"`
+	// TurnDetection is how the session finds the caller's turns in the
+	// audio. Without it the client ends each turn with a commit.
+	TurnDetection *TurnDetection `json:"turn_detection"`
+}
+
+type Format struct {
+	Type string `json:"type"`
+	Rate int    `json:"rate"`
+}
+
+// Transcription names the realtime recognizer.
+type Transcription struct {
+	Model string `json:"model"`
+}
+
+// TurnDetection ends a turn on silence. With the type semantic_vad a turn
+// whose words do not sound finished is given longer to go on, and Eagerness
+// is how soon the assistant answers. With server_vad silence alone decides:
+// Threshold is the speech probability that counts as speech, PrefixPaddingMS
+// the audio kept from before it, SilenceDurationMS the silence that ends a
+// turn.
+type TurnDetection struct {
+	Type              string  `json:"type"`
+	Eagerness         string  `json:"eagerness,omitempty"`
+	Threshold         float64 `json:"threshold,omitempty"`
+	PrefixPaddingMS   int     `json:"prefix_padding_ms,omitempty"`
+	SilenceDurationMS int     `json:"silence_duration_ms,omitempty"`
+}
+
+// AudioOutput is the voice: the speech model, one of its voices, and the
+// playback speed.
+type AudioOutput struct {
+	Format Format  `json:"format"`
+	Model  string  `json:"model"`
+	Voice  string  `json:"voice"`
+	Speed  float64 `json:"speed"`
+}
+
+// SettingsUpdate changes the settings it names.
+type SettingsUpdate struct {
+	Type             *string          `json:"type"`
+	Instructions     *string          `json:"instructions"`
+	Model            *string          `json:"model"`
+	Reasoning        *ReasoningUpdate `json:"reasoning"`
+	Tools            *[]Tool          `json:"tools"`
+	Audio            *AudioUpdate     `json:"audio"`
+	AssistantName    *string          `json:"assistant_name"`
+	MultipleSpeakers *bool            `json:"multiple_speakers"`
+	Respond          *string          `json:"respond"`
+	Interruptions    *string          `json:"interruptions"`
+}
+
+type ReasoningUpdate struct {
+	Effort *string `json:"effort"`
+}
+
+type AudioUpdate struct {
+	Input  *AudioInputUpdate  `json:"input"`
+	Output *AudioOutputUpdate `json:"output"`
+}
+
+type AudioInputUpdate struct {
+	Format        *Format              `json:"format"`
+	Transcription *TranscriptionUpdate `json:"transcription"`
+	// TurnDetection replaces the whole setting; null switches turn detection
+	// off.
+	TurnDetection json.RawMessage `json:"turn_detection"`
+}
+
+type TranscriptionUpdate struct {
+	Model *string `json:"model"`
+}
+
+type AudioOutputUpdate struct {
+	Format *Format  `json:"format"`
+	Model  *string  `json:"model"`
+	Voice  *string  `json:"voice"`
+	Speed  *float64 `json:"speed"`
+}
+
+// Item is one entry of a conversation: something a person or the assistant
+// said, a function the assistant called, or what the function returned.
+type Item struct {
+	ID      string    `json:"id,omitempty"`
+	Type    string    `json:"type"`
+	Role    string    `json:"role,omitempty"`
+	Status  string    `json:"status,omitempty"`
+	Content []Content `json:"content,omitempty"`
+	// A function call and its output share CallID.
+	CallID    string  `json:"call_id,omitempty"`
+	Name      string  `json:"name,omitempty"`
+	Arguments string  `json:"arguments,omitempty"`
+	Output    *string `json:"output,omitempty"`
+	// Speakers is who spoke in a spoken turn, the one who spoke most first.
+	// The Realtime API has no such field.
+	Speakers []int `json:"speakers,omitempty"`
+}
+
+// Content is the words of a message: Text when they were typed, Transcript
+// when they were spoken.
+type Content struct {
+	Type       string `json:"type"`
+	Text       string `json:"text,omitempty"`
+	Transcript string `json:"transcript,omitempty"`
 }
 
 // ClientEvent is one message from a client.
 type ClientEvent struct {
 	Type string `json:"type"`
-	// session.update
-	Session *ConfigUpdate `json:"session,omitempty"`
-	// audio: speech of the segment under way, as InputSampleRate PCM.
+	// EventID, when the client sets it, comes back with an error the event
+	// caused.
+	EventID string `json:"event_id,omitempty"`
+	// session.update: the settings to change, as a SettingsUpdate.
+	Session json.RawMessage `json:"session,omitempty"`
+	// input_audio_buffer.append: InputSampleRate PCM.
 	Audio []byte `json:"audio,omitempty"`
-	// segment.end: Discard marks a sound that turned out not to be speech.
-	Discard bool `json:"discard,omitempty"`
-	// text: a typed turn.
-	Text string `json:"text,omitempty"`
-	// response.cancel and playback name a reply and how much of its audio
-	// the client has played.
-	Response      string `json:"response,omitempty"`
-	PlayedSamples *int   `json:"played_samples,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	Started       bool   `json:"started,omitempty"`
-	Drained       bool   `json:"drained,omitempty"`
-	Stopped       bool   `json:"stopped,omitempty"`
-	// tool.result
-	Call   string `json:"call,omitempty"`
-	Output string `json:"output,omitempty"`
+	// conversation.item.create and conversation.item.delete.
+	Item   *Item  `json:"item,omitempty"`
+	ItemID string `json:"item_id,omitempty"`
+	// The output_audio_buffer events name a reply and, once its audio is
+	// played or stopped, how much of it the caller heard.
+	ResponseID string `json:"response_id,omitempty"`
+	AudioEndMS *int   `json:"audio_end_ms,omitempty"`
 }
 
 // ServerEvent is one message to a client. Each type sets the fields it needs.
 type ServerEvent struct {
-	Type     string  `json:"type"`
-	Config   *Config `json:"config,omitempty"`
-	Turn     int     `json:"turn,omitempty"`
-	Response string  `json:"response,omitempty"`
-	Text     string  `json:"text,omitempty"`
-	Delta    string  `json:"delta,omitempty"`
-	Source   string  `json:"source,omitempty"`
-	Merged   bool    `json:"merged,omitempty"`
-	// transcript.final: who spoke in the turn, the one who spoke most first.
+	Type       string    `json:"type"`
+	Session    *Settings `json:"session,omitempty"`
+	ItemID     string    `json:"item_id,omitempty"`
+	Item       *Item     `json:"item,omitempty"`
+	ResponseID string    `json:"response_id,omitempty"`
+	Response   *Response `json:"response,omitempty"`
+	// Delta is new words, or OutputSampleRate PCM in base64.
+	Delta      string `json:"delta,omitempty"`
+	Transcript string `json:"transcript,omitempty"`
+	// Speakers comes with a completed transcription.
 	Speakers []int `json:"speakers,omitempty"`
-	// audio: OutputSampleRate PCM and where it starts in the reply's audio.
-	Audio       []byte `json:"audio,omitempty"`
-	FirstSample *int   `json:"first_sample,omitempty"`
-	// audio.onset: the first sample that is not silence. audio.end: the
-	// reply's length.
-	Sample  *int      `json:"sample,omitempty"`
-	Samples *int      `json:"samples,omitempty"`
-	Call    *ToolCall `json:"call,omitempty"`
-	State   string    `json:"state,omitempty"`
-	Scope   string    `json:"scope,omitempty"`
-	Message string    `json:"message,omitempty"`
-	Reason  string    `json:"reason,omitempty"`
-	Done    *Summary  `json:"done,omitempty"`
-	// response.start and turn.passed: how likely the gate found it that the
-	// turn was meant for the assistant.
-	Probability *float64 `json:"probability,omitempty"`
-	// history: the conversation as the caller heard it.
-	Messages []Message `json:"messages,omitempty"`
+	// Where speech started and stopped in the audio the client has sent.
+	AudioStartMS *int `json:"audio_start_ms,omitempty"`
+	AudioEndMS   *int `json:"audio_end_ms,omitempty"`
+	// response.function_call_arguments.done
+	CallID    string `json:"call_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
+	Error     *Error `json:"error,omitempty"`
+	// service.status
+	Service string `json:"service,omitempty"`
+	State   string `json:"state,omitempty"`
+	Message string `json:"message,omitempty"`
+	// response.skipped: why, and what the decision model found.
+	Reason   string    `json:"reason,omitempty"`
+	Judgment *Judgment `json:"judgment,omitempty"`
 }
 
-// Summary is how a reply ended and what of it the caller heard.
-type Summary struct {
-	Status        string `json:"status"`
+type Error struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	EventID string `json:"event_id,omitempty"`
+}
+
+// Response is a reply: its state when it is created, and when it is done
+// what of it the caller heard.
+type Response struct {
+	ID            string         `json:"id"`
+	Object        string         `json:"object"`
+	Status        string         `json:"status"`
+	StatusDetails *StatusDetails `json:"status_details,omitempty"`
+	// Output holds the reply's items as the caller heard them.
+	Output []Item `json:"output"`
+	// The fields below are not in the Realtime API. Judgment is what the
+	// decision model found about the turn the reply answers.
+	Judgment *Judgment `json:"judgment,omitempty"`
+	Metrics  *Metrics  `json:"metrics,omitempty"`
+}
+
+type StatusDetails struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason,omitempty"`
+	Error  *Error `json:"error,omitempty"`
+}
+
+// Judgment is what the decision model found about a turn, as far as each
+// was asked: how likely the turn was meant for the assistant, how likely it
+// was finished, and how likely it was meant to stop the reply it was said
+// over. Held is set when the reply waited for the turn to go on.
+type Judgment struct {
+	Addressed    *float64 `json:"addressed,omitempty"`
+	Complete     *float64 `json:"complete,omitempty"`
+	Interruption *float64 `json:"interruption,omitempty"`
+	Held         bool     `json:"held,omitempty"`
+	Note         string   `json:"note,omitempty"`
+}
+
+// Metrics is what the caller heard of a reply and how long its steps took.
+type Metrics struct {
 	Reason        string `json:"reason"`
 	TextGenerated string `json:"text_generated"`
 	TextHeard     string `json:"text_heard"`
@@ -195,11 +431,10 @@ type Summary struct {
 	// duration, which is not aligned to its words.
 	HeardTextIsEstimate bool     `json:"heard_text_is_estimate"`
 	PositionSource      string   `json:"position_source"`
-	PlayedSamples       int      `json:"played_samples"`
-	AudioSamples        int      `json:"audio_samples"`
-	OnsetSample         *int     `json:"onset_sample"`
+	PlayedMS            int      `json:"played_ms"`
+	AudioMS             int      `json:"audio_ms"`
+	OnsetMS             *int     `json:"onset_ms"`
 	ToolCalls           []string `json:"tool_calls"`
-	Config              Config   `json:"config"`
 	ReasoningTokens     int      `json:"reasoning_tokens"`
 	// TimingsMS are milliseconds from the reply's start to each step.
 	TimingsMS map[string]float64 `json:"timings_ms"`

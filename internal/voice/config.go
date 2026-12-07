@@ -1,23 +1,26 @@
 package voice
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tinfoilsh/voice-assistant-harness/internal/speech"
 )
 
 const (
+	SessionRealtime        = "realtime"
 	DefaultModel           = "deepseek-v4-1-flash"
 	DefaultReasoningEffort = "none"
 	DefaultTranscriber     = "voxtral-mini-4b-realtime"
 	DefaultSpeechModel     = "qwen3-tts"
 	DefaultSpeed           = 1.0
-	DefaultGateModel       = "decision-medium"
-	DefaultGateThreshold   = 0.5
-	DefaultGateContext     = 8
-	DefaultName            = "Kevin"
+	DefaultAssistantName   = "Kevin"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
 		"to three short sentences unless the user asks for more. The user's words come from speech " +
@@ -28,14 +31,40 @@ const (
 	// reasoningOff is the effort that switches a model's thinking off.
 	reasoningOff = "none"
 
+	toolFunction = "function"
+
 	maxNameBytes         = 64
 	maxInstructionsBytes = 256 << 10
 	maxTools             = 64
-	maxMessages          = 4096
-	maxGateContext       = 100
+	maxItems             = 4096
 	// MaxTextRunes bounds a typed turn.
 	MaxTextRunes = 2000
+
+	// Turn detection, in the time of the caller's audio. Speech opens a
+	// segment at the probability startThreshold and counts as someone
+	// talking after minSpeech; segmentSilence closes the segment, so that
+	// its transcript is ready early. prefixPadding is the audio kept from
+	// before a segment, so that its first sounds are not lost.
+	startThreshold = 0.5
+	// A window inside a segment is silence below stopRatio of the threshold.
+	stopRatio      = 0.7
+	minSpeech      = 160 * time.Millisecond
+	segmentSilence = 320 * time.Millisecond
+	prefixPadding  = 320 * time.Millisecond
+	// endSilence is the silence that ends a turn.
+	endSilence    = 640 * time.Millisecond
+	maxEndSilence = 5 * time.Second
+	maxPadding    = 2 * time.Second
 )
+
+// eagerness is, for a turn whose end is judged from its words, the silence
+// that ends it and the silence that ends it when it does not sound finished.
+var eagerness = map[string]struct{ end, hold time.Duration }{
+	EagernessHigh:   {480 * time.Millisecond, 1000 * time.Millisecond},
+	EagernessMedium: {endSilence, 1500 * time.Millisecond},
+	EagernessAuto:   {endSilence, 1500 * time.Millisecond},
+	EagernessLow:    {960 * time.Millisecond, 2500 * time.Millisecond},
+}
 
 // defaultVoices is the voice a speech model uses when its client names none.
 var defaultVoices = map[string]string{
@@ -43,27 +72,57 @@ var defaultVoices = map[string]string{
 	"voxtral-tts": "neutral_female",
 }
 
-func DefaultConfig() Config {
-	return Config{
-		Instructions:    DefaultInstructions,
-		Model:           DefaultModel,
-		ReasoningEffort: DefaultReasoningEffort,
-		Transcriber:     DefaultTranscriber,
-		SpeechModel:     DefaultSpeechModel,
-		Voice:           defaultVoices[DefaultSpeechModel],
-		Speed:           DefaultSpeed,
-		Tools:           []json.RawMessage{},
-		GateModel:       DefaultGateModel,
-		GateThreshold:   DefaultGateThreshold,
-		GateContext:     DefaultGateContext,
-		Name:            DefaultName,
+func DefaultSettings() Settings {
+	return Settings{
+		Type:         SessionRealtime,
+		Instructions: DefaultInstructions,
+		Model:        DefaultModel,
+		Reasoning:    Reasoning{Effort: DefaultReasoningEffort},
+		Tools:        []Tool{},
+		Audio: Audio{
+			Input: AudioInput{
+				Format:        Format{Type: FormatPCM, Rate: InputSampleRate},
+				Transcription: Transcription{Model: DefaultTranscriber},
+				TurnDetection: &TurnDetection{Type: TurnSemantic, Eagerness: EagernessAuto},
+			},
+			Output: AudioOutput{
+				Format: Format{Type: FormatPCM, Rate: OutputSampleRate},
+				Model:  DefaultSpeechModel,
+				Voice:  defaultVoices[DefaultSpeechModel],
+				Speed:  DefaultSpeed,
+			},
+		},
+		AssistantName: DefaultAssistantName,
+		Respond:       RespondAlways,
+		Interruptions: InterruptionsAnySpeech,
 	}
 }
 
-// with returns the configuration an update makes, or why it is refused.
-func (c Config) with(u *ConfigUpdate) (Config, error) {
+// parseUpdate reads a session.update's settings. A setting this service does
+// not have is refused, so that a client learns of it.
+func parseUpdate(raw json.RawMessage) (*SettingsUpdate, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var update SettingsUpdate
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&update); err != nil {
+		if name, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
+			return nil, fmt.Errorf("the session has no setting %s", name)
+		}
+		return nil, errors.New("the session's settings could not be read")
+	}
+	return &update, nil
+}
+
+// with returns the settings an update makes, or why it is refused.
+func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 	if u == nil {
 		return c, nil
+	}
+	if u.Type != nil && *u.Type != SessionRealtime {
+		return c, fmt.Errorf("type must be %s", SessionRealtime)
 	}
 	if u.Instructions != nil {
 		if len(*u.Instructions) > maxInstructionsBytes {
@@ -71,20 +130,34 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 		}
 		c.Instructions = *u.Instructions
 	}
-	for _, name := range []struct {
+	type name struct {
 		field string
 		value *string
 		into  *string
 		empty bool
-	}{
+	}
+	names := []name{
 		{"model", u.Model, &c.Model, false},
-		{"reasoning_effort", u.ReasoningEffort, &c.ReasoningEffort, true},
-		{"transcriber", u.Transcriber, &c.Transcriber, false},
-		{"speech_model", u.SpeechModel, &c.SpeechModel, false},
-		{"voice", u.Voice, &c.Voice, false},
-		{"gate_model", u.GateModel, &c.GateModel, false},
-		{"name", u.Name, &c.Name, false},
-	} {
+		{"assistant_name", u.AssistantName, &c.AssistantName, false},
+	}
+	if u.Reasoning != nil {
+		names = append(names, name{"reasoning.effort", u.Reasoning.Effort, &c.Reasoning.Effort, true})
+	}
+	var input AudioInputUpdate
+	var output AudioOutputUpdate
+	if u.Audio != nil && u.Audio.Input != nil {
+		input = *u.Audio.Input
+	}
+	if u.Audio != nil && u.Audio.Output != nil {
+		output = *u.Audio.Output
+	}
+	if input.Transcription != nil {
+		names = append(names, name{"audio.input.transcription.model", input.Transcription.Model, &c.Audio.Input.Transcription.Model, false})
+	}
+	names = append(names,
+		name{"audio.output.model", output.Model, &c.Audio.Output.Model, false},
+		name{"audio.output.voice", output.Voice, &c.Audio.Output.Voice, false})
+	for _, name := range names {
 		if name.value == nil {
 			continue
 		}
@@ -93,61 +166,166 @@ func (c Config) with(u *ConfigUpdate) (Config, error) {
 		}
 		*name.into = *name.value
 	}
-	if u.SpeechModel != nil && u.Voice == nil {
-		if voice, known := defaultVoices[c.SpeechModel]; known {
-			c.Voice = voice
+	if output.Model != nil && output.Voice == nil {
+		if voice, known := defaultVoices[c.Audio.Output.Model]; known {
+			c.Audio.Output.Voice = voice
 		}
 	}
-	if u.Speed != nil {
-		if !speech.ValidSpeed(*u.Speed) {
-			return c, fmt.Errorf("speed must be from %v to %v", speech.MinSpeed, speech.MaxSpeed)
+	if output.Speed != nil {
+		if !speech.ValidSpeed(*output.Speed) {
+			return c, fmt.Errorf("audio.output.speed must be from %v to %v", speech.MinSpeed, speech.MaxSpeed)
 		}
-		c.Speed = *u.Speed
+		c.Audio.Output.Speed = *output.Speed
 	}
-	if u.Gate != nil {
-		c.Gate = *u.Gate
-	}
-	if u.Diarize != nil {
-		c.Diarize = *u.Diarize
-	}
-	if u.GateThreshold != nil {
-		if !(*u.GateThreshold > 0 && *u.GateThreshold <= 1) {
-			return c, fmt.Errorf("gate_threshold must be above 0 and at most 1")
+	for _, format := range []struct {
+		field string
+		value *Format
+		rate  int
+	}{{"audio.input.format", input.Format, InputSampleRate}, {"audio.output.format", output.Format, OutputSampleRate}} {
+		if format.value != nil && (format.value.Type != FormatPCM || format.value.Rate != format.rate) {
+			return c, fmt.Errorf("%s must be %s at %d Hz", format.field, FormatPCM, format.rate)
 		}
-		c.GateThreshold = *u.GateThreshold
 	}
-	if u.GateContext != nil {
-		if *u.GateContext < 0 || *u.GateContext > maxGateContext {
-			return c, fmt.Errorf("gate_context must be from 0 to %d lines", maxGateContext)
+	if len(input.TurnDetection) > 0 {
+		detection, err := turnDetection(input.TurnDetection)
+		if err != nil {
+			return c, err
 		}
-		c.GateContext = *u.GateContext
+		c.Audio.Input.TurnDetection = detection
+	}
+	if u.MultipleSpeakers != nil {
+		c.MultipleSpeakers = *u.MultipleSpeakers
+	}
+	for _, choice := range []struct {
+		field string
+		value *string
+		into  *string
+		among []string
+	}{
+		{"respond", u.Respond, &c.Respond, []string{RespondAlways, RespondWhenAddressed, RespondOnRequest}},
+		{"interruptions", u.Interruptions, &c.Interruptions, []string{InterruptionsAnySpeech, InterruptionsIntentional, InterruptionsOff}},
+	} {
+		if choice.value == nil {
+			continue
+		}
+		if !slices.Contains(choice.among, *choice.value) {
+			return c, fmt.Errorf("%s must be %s", choice.field, among(choice.among))
+		}
+		*choice.into = *choice.value
 	}
 	if u.Tools != nil {
 		if len(*u.Tools) > maxTools {
 			return c, fmt.Errorf("at most %d tools", maxTools)
 		}
 		for _, tool := range *u.Tools {
-			var definition map[string]json.RawMessage
-			if json.Unmarshal(tool, &definition) != nil {
-				return c, fmt.Errorf("each tool must be a JSON object")
+			if tool.Type != toolFunction || tool.Name == "" {
+				return c, errors.New(`each tool must have the type "function" and a name`)
+			}
+			var schema map[string]json.RawMessage
+			if len(tool.Parameters) > 0 && json.Unmarshal(tool.Parameters, &schema) != nil {
+				return c, errors.New("a tool's parameters must be a JSON Schema object")
 			}
 		}
-		c.Tools = append([]json.RawMessage{}, *u.Tools...)
+		c.Tools = append([]Tool{}, *u.Tools...)
 	}
 	return c, nil
 }
 
-// validMessages reports why a conversation a client supplies is refused.
-func validMessages(messages []Message) error {
-	if len(messages) > maxMessages {
-		return fmt.Errorf("at most %d messages", maxMessages)
+// turnDetection reads a turn_detection setting: null, or one of the two
+// types with what that type takes.
+func turnDetection(raw json.RawMessage) (*TurnDetection, error) {
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return nil, nil
 	}
-	for _, message := range messages {
-		switch message.Role {
-		case "user", "assistant", "tool":
-		default:
-			return fmt.Errorf("a message's role must be user, assistant or tool")
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil, errors.New("audio.input.turn_detection must be an object or null")
+	}
+	// The Realtime API's two switches are settings of their own here.
+	for field, setting := range map[string]string{"create_response": "respond", "interrupt_response": "interruptions"} {
+		if _, set := fields[field]; set {
+			return nil, fmt.Errorf("audio.input.turn_detection has no %s: use the setting %s", field, setting)
 		}
+	}
+	var detection TurnDetection
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&detection); err != nil {
+		if name, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
+			return nil, fmt.Errorf("audio.input.turn_detection has no setting %s", name)
+		}
+		return nil, errors.New("audio.input.turn_detection could not be read")
+	}
+	switch detection.Type {
+	case TurnSemantic:
+		if detection.Threshold != 0 || detection.PrefixPaddingMS != 0 || detection.SilenceDurationMS != 0 {
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes eagerness only", TurnSemantic)
+		}
+		if detection.Eagerness == "" {
+			detection.Eagerness = EagernessAuto
+		}
+		if _, known := eagerness[detection.Eagerness]; !known {
+			return nil, fmt.Errorf("audio.input.turn_detection.eagerness must be %s",
+				among([]string{EagernessLow, EagernessMedium, EagernessHigh, EagernessAuto}))
+		}
+	case TurnSilence:
+		if detection.Eagerness != "" {
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes no eagerness", TurnSilence)
+		}
+		if detection.Threshold == 0 {
+			detection.Threshold = startThreshold
+		}
+		if detection.PrefixPaddingMS == 0 {
+			detection.PrefixPaddingMS = int(prefixPadding.Milliseconds())
+		}
+		if detection.SilenceDurationMS == 0 {
+			detection.SilenceDurationMS = int(endSilence.Milliseconds())
+		}
+		if !(detection.Threshold > 0 && detection.Threshold < 1) {
+			return nil, errors.New("audio.input.turn_detection.threshold must be between 0 and 1")
+		}
+		if detection.PrefixPaddingMS < 0 || detection.PrefixPaddingMS > int(maxPadding.Milliseconds()) {
+			return nil, fmt.Errorf("audio.input.turn_detection.prefix_padding_ms must be at most %d", maxPadding.Milliseconds())
+		}
+		if detection.SilenceDurationMS < int(minSpeech.Milliseconds()) || detection.SilenceDurationMS > int(maxEndSilence.Milliseconds()) {
+			return nil, fmt.Errorf("audio.input.turn_detection.silence_duration_ms must be from %d to %d",
+				minSpeech.Milliseconds(), maxEndSilence.Milliseconds())
+		}
+	default:
+		return nil, fmt.Errorf("audio.input.turn_detection.type must be %s", among([]string{TurnSemantic, TurnSilence}))
+	}
+	return &detection, nil
+}
+
+// among lists choices as "a, b or c".
+func among(values []string) string {
+	last := len(values) - 1
+	return strings.Join(values[:last], ", ") + " or " + values[last]
+}
+
+// validItem reports why an item a client supplies is refused.
+func validItem(item *Item) error {
+	if item == nil {
+		return errors.New("conversation.item.create needs an item")
+	}
+	switch item.Type {
+	case ItemMessage:
+		if item.Role != RoleUser && item.Role != RoleAssistant {
+			return errors.New("a message's role must be user or assistant")
+		}
+		if len(item.Content) != 1 || item.text() == "" {
+			return errors.New("a message must have one content part with its words")
+		}
+	case ItemFunctionCall:
+		if item.CallID == "" || item.Name == "" {
+			return errors.New("a function call must have a call_id and a name")
+		}
+	case ItemFunctionOut:
+		if item.CallID == "" || item.Output == nil {
+			return errors.New("a function call's output must have a call_id and an output")
+		}
+	default:
+		return errors.New("an item's type must be message, function_call or function_call_output")
 	}
 	return nil
 }

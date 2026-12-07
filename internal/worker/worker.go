@@ -39,9 +39,6 @@ const (
 	// linkDescriptor is where a worker process finds its link to the front.
 	linkDescriptor = 3
 
-	scopeSession  = "session"
-	scopeProtocol = "protocol"
-
 	bearer = "Bearer "
 )
 
@@ -161,8 +158,10 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	if err != nil {
 		return err
 	}
+	// refuse tells the caller why its session is over.
 	refuse := func(message string) error {
-		closing, _ := json.Marshal(voice.ServerEvent{Type: voice.ServerError, Scope: scopeSession, Message: message})
+		closing, _ := json.Marshal(voice.ServerEvent{Type: voice.ServerError,
+			Error: &voice.Error{Type: voice.ErrorInvalidRequest, Code: voice.CodeSessionEnded, Message: message}})
 		return conn.Write(ctx, closing)
 	}
 	data, err := conn.Read(ctx)
@@ -205,11 +204,12 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 			}
 			var event clientEvent
 			if json.Unmarshal(data, &event) != nil {
-				emit(voice.ServerEvent{Type: voice.ServerError, Scope: scopeProtocol, Message: "an event must be a JSON object"})
+				emit(voice.ServerEvent{Type: voice.ServerError,
+					Error: &voice.Error{Type: voice.ErrorInvalidRequest, Code: voice.CodeInvalidEvent, Message: "an event must be a JSON object"}})
 				continue
 			}
 			from.accept(event.Credential)
-			if event.Type == voice.ClientSessionUpdate && event.Session == nil {
+			if event.Type == voice.ClientSessionUpdate && len(event.Session) == 0 {
 				continue
 			}
 			session.Handle(event.ClientEvent)

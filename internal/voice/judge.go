@@ -1,0 +1,245 @@
+package voice
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	// decisionModel answers the questions about a turn's words.
+	decisionModel = "decision-medium"
+	// judgeWait is how long a reply is held for the verdict on its turn.
+	judgeWait = 500 * time.Millisecond
+	// A verdict reads the turn and the contextLines said before it.
+	contextLines = 8
+	// The probability from which a turn counts as meant for the assistant,
+	// as finished, or as meant to stop the reply.
+	addressedThreshold    = 0.5
+	completeThreshold     = 0.5
+	interruptionThreshold = 0.5
+	// Speech over a reply is judged again every judgeEveryWords words.
+	judgeEveryWords = 2
+
+	questionAddressed    = "addressed"
+	questionComplete     = "complete"
+	questionInterruption = "interruption"
+
+	roomHeader    = "A voice assistant named %s is listening to people in a room. Transcript, oldest first:"
+	talkHeader    = "Someone is talking with a voice assistant named %s. Transcript, oldest first:"
+	assistantLine = "%s (assistant): %s"
+	speakingLine  = "%s (assistant, speaking now): %s"
+	latestLine    = ">>> "
+
+	addressedQuestion = "Should the voice assistant %[1]s speak now, in reply to the latest lines (marked >>>)? " +
+		"%[1]s speaks only when the latest line is addressed to it: by name, as a follow-up to its own previous " +
+		"answer, or as a question or request that is meant for an assistant rather than for a person in the room. " +
+		"%[1]s stays silent when people talk to each other (also when they ask each other questions), when a line " +
+		"is addressed to another person, and when they talk about %[1]s rather than to it. " +
+		"The lines come from speech recognition: words can be wrong, a sentence can be split over several " +
+		"lines, and the name %[1]s is often misspelled."
+	completeQuestion = "Has the speaker of the latest line (marked >>>) finished what they wanted to say, so that " +
+		"a reply should start now? Answer no when the line breaks off in the middle of a sentence or a thought: it " +
+		"ends with a word such as and, but, or, so, because, to, the, a, my or with, with a filler such as um or uh, " +
+		"or with a clause that announces more to come. Answer yes when it is a whole question, request, statement " +
+		"or short answer, also a brief one such as yes, no, thanks or stop. The line comes from speech recognition: " +
+		"words can be wrong, and its punctuation does not show whether the speaker had finished."
+	interruptionQuestion = "While the voice assistant %[1]s was speaking, someone said the latest line (marked >>>). " +
+		"Does that person want %[1]s to stop talking or to listen to them: do they object, correct it, ask it " +
+		"something, give it an instruction, or say stop or wait? Answer no when the line only shows that they are " +
+		"listening, such as uh-huh, right, okay, I see or a laugh, when it is said to another person in the room, " +
+		"and when it repeats what %[1]s is saying at that moment, which is the microphone picking up %[1]s's own " +
+		"voice. The line comes from speech recognition and may hold only the first words of what is being said."
+
+	// roomInstructions follow a session's instructions while it answers only
+	// what is meant for the assistant. Without a diarizer they say so with
+	// roomUnlabeled.
+	roomInstructions = "Your name is %s. Several people are talking near you. The user messages hold everything they " +
+		"said, one line for each turn%s, and many lines were said to each other " +
+		"and not to you. The latest line is meant for you: answer it, and use the earlier lines as context only."
+	roomUnlabeled = ", without telling the speakers apart"
+
+	noteNamed     = "the assistant was named; "
+	noteNoVerdict = "no verdict: "
+	noteLate      = "no verdict in time"
+)
+
+// transcript is the conversation as the decision model reads it: the last
+// context lines that were said, without their speakers, then the words to
+// judge. speaking, when not empty, is what the assistant is saying meanwhile.
+func transcript(header, name string, items []Item, speaking, latest string) string {
+	var lines []string
+	for _, item := range items {
+		words := item.text()
+		switch {
+		case item.Type != ItemMessage || words == "":
+		case item.Role == RoleUser:
+			lines = append(lines, words)
+		default:
+			lines = append(lines, fmt.Sprintf(assistantLine, name, words))
+		}
+	}
+	lines = lines[max(0, len(lines)-contextLines):]
+	if speaking != "" {
+		lines = append(lines, fmt.Sprintf(speakingLine, name, speaking))
+	}
+	return strings.Join(append(append([]string{fmt.Sprintf(header, name)}, lines...), latestLine+latest), "\n")
+}
+
+// admitted waits for the verdict on a reply's turn and reports whether the
+// reply may be heard.
+func (r *reply) admitted() bool {
+	select {
+	case <-r.decided:
+		return r.speak
+	case <-r.ctx.Done():
+		return false
+	}
+}
+
+// judge asks about the turn a reply answers, and then lets the reply be
+// heard or ends it unseen. A turn that does not sound finished is given
+// r.hold to go on: speech in that time ends the reply. Without a verdict a
+// turn counts as finished, and as meant for the assistant only if it names
+// it.
+func (s *Session) judge(r *reply, input string) {
+	var questions []Question
+	if r.askComplete {
+		questions = append(questions, Question{Name: questionComplete, Instructions: completeQuestion})
+	}
+	if r.askAddressed {
+		questions = append(questions, Question{Name: questionAddressed, Instructions: fmt.Sprintf(addressedQuestion, r.settings.AssistantName)})
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, judgeWait)
+	answers, err := s.up.Decide(ctx, DecisionRequest{Model: decisionModel, Input: input, Questions: questions})
+	cancel()
+	judgment := &Judgment{}
+	if err != nil {
+		judgment.Note = noteNoVerdict + err.Error()
+		if errors.Is(err, context.DeadlineExceeded) {
+			judgment.Note = noteLate
+		}
+	} else {
+		if complete, asked := answers[questionComplete]; asked {
+			judgment.Complete = &complete
+			judgment.Held = complete < completeThreshold
+		}
+		if addressed, asked := answers[questionAddressed]; asked {
+			judgment.Addressed = &addressed
+		}
+	}
+	s.mu.Lock()
+	r.judgment = judgment
+	r.markLocked("judged")
+	s.mu.Unlock()
+	if judgment.Held {
+		hold := time.NewTimer(r.hold)
+		defer hold.Stop()
+		select {
+		case <-hold.C:
+		case <-r.ctx.Done():
+			return
+		}
+	}
+	if !s.lockFlow(r.ctx) {
+		return
+	}
+	defer s.unlockFlow()
+	s.mu.Lock()
+	running := r.status == statusRunning
+	r.markLocked("admitted")
+	s.mu.Unlock()
+	if !running {
+		return
+	}
+	if r.askAddressed {
+		switch {
+		case judgment.Addressed == nil && strings.Contains(strings.ToLower(r.latest), strings.ToLower(r.settings.AssistantName)):
+			judgment.Note = noteNamed + judgment.Note
+		case judgment.Addressed == nil || *judgment.Addressed < addressedThreshold:
+			s.passLocked(r, SkippedNotAddressed)
+			return
+		}
+	}
+	r.speak = true
+	s.announce(r)
+	close(r.decided)
+}
+
+// passLocked ends a reply nothing of which was shown. Its turn stays in the
+// conversation, as speech the assistant heard and did not answer.
+func (s *Session) passLocked(r *reply, reason string) {
+	s.mu.Lock()
+	r.status = statusPassed
+	judgment := r.judgment
+	if reason == SkippedTurnContinued {
+		s.continued = r.turns
+	}
+	s.mu.Unlock()
+	r.cancel()
+	close(r.decided)
+	<-r.finished
+	s.emit(ServerEvent{Type: ServerResponseSkipped, ItemID: r.item, Reason: reason, Judgment: judgment})
+}
+
+// interruption asks whether words said over a reply are meant to stop it.
+// Without a verdict they are.
+func (s *Session) interruption(r *reply, said string) *Judgment {
+	s.mu.Lock()
+	items := append([]Item{}, s.items...)
+	var speaking []string
+	for _, current := range r.rounds {
+		speaking = append(speaking, strings.TrimSpace(current.text))
+	}
+	s.mu.Unlock()
+	name := r.settings.AssistantName
+	ctx, cancel := context.WithTimeout(r.ctx, judgeWait)
+	defer cancel()
+	answers, err := s.up.Decide(ctx, DecisionRequest{
+		Model: decisionModel, Input: transcript(talkHeader, name, items, strings.Join(speaking, " "), said),
+		Questions: []Question{{Name: questionInterruption, Instructions: fmt.Sprintf(interruptionQuestion, name)}},
+	})
+	if err != nil {
+		return &Judgment{Note: noteNoVerdict + err.Error()}
+	}
+	probability := answers[questionInterruption]
+	return &Judgment{Interruption: &probability}
+}
+
+func (j *Judgment) interrupts() bool {
+	return j.Interruption == nil || *j.Interruption >= interruptionThreshold
+}
+
+// judgeInterruption stops the reply a turn talks over if its words so far
+// are meant to.
+func (s *Session) judgeInterruption(t *turn, r *reply, said string) {
+	judgment := s.interruption(r, said)
+	s.mu.Lock()
+	t.judging = false
+	if judgment.interrupts() {
+		t.over = nil
+	}
+	s.mu.Unlock()
+	if judgment.interrupts() && r.ctx.Err() == nil {
+		s.askInterrupt(r, ReasonTurnDetected)
+	}
+}
+
+// aside reports, with the verdict, that a finished turn was said over a
+// reply that is still being played and was not meant to stop it: the reply
+// goes on, and the turn gets none of its own.
+func (s *Session) aside(t *turn, said string) *Judgment {
+	s.mu.Lock()
+	over := t.over
+	playing := over != nil && over.status == statusRunning && !over.asked
+	s.mu.Unlock()
+	if !playing {
+		return nil
+	}
+	if judgment := s.interruption(over, said); !judgment.interrupts() {
+		return judgment
+	}
+	return nil
+}

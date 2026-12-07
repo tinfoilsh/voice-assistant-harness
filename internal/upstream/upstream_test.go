@@ -162,22 +162,24 @@ func TestSpeakRejectsAnotherFormat(t *testing.T) {
 	}
 }
 
-func TestDecideReturnsTheProbability(t *testing.T) {
+func TestDecideReturnsTheProbabilityOfEachQuestion(t *testing.T) {
 	var sent decisionBody
 	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != decisionPath {
-			http.NotFound(w, r)
-			return
+			t.Errorf("path %q", r.URL.Path)
 		}
 		json.NewDecoder(r.Body).Decode(&sent)
-		fmt.Fprintf(w, `{"model":"decision-medium","answers":[{"type":"predicate","name":%q,"probability":0.25}]}`, sent.Questions[0].Name)
+		fmt.Fprint(w, `{"model":"decision-medium","answers":[{"type":"predicate","name":"second","probability":0.75},{"type":"predicate","name":"first","probability":0.25}]}`)
 	})
-	probability, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium", Input: "A line.", Question: "Is it a line?"})
-	if err != nil || probability != 0.25 {
-		t.Fatalf("probability %v, error %v", probability, err)
+	answers, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium", Input: "A line.", Questions: []voice.Question{
+		{Name: "first", Instructions: "Is it a line?"}, {Name: "second", Instructions: "Is it short?"},
+	}})
+	if err != nil || len(answers) != 2 || answers["first"] != 0.25 || answers["second"] != 0.75 {
+		t.Fatalf("answers %v, error %v", answers, err)
 	}
-	if sent.Model != "decision-medium" || sent.Input != "A line." || len(sent.Questions) != 1 || sent.Questions[0].Type != decisionPredicate || sent.Questions[0].Instructions != "Is it a line?" {
-		t.Fatalf("request %+v", sent)
+	if sent.Model != "decision-medium" || sent.Input != "A line." || len(sent.Questions) != 2 || sent.Questions[0].Type != decisionPredicate ||
+		sent.Questions[0].Name != "first" || sent.Questions[1].Instructions != "Is it short?" {
+		t.Fatalf("sent %+v", sent)
 	}
 }
 
@@ -185,7 +187,8 @@ func TestDecideRejectsAnAnswerWithoutAProbability(t *testing.T) {
 	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"answers":[{"type":"choice","name":"question","choice":"yes"}]}`))
 	})
-	if _, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium"}); err == nil || !strings.Contains(err.Error(), "probability") {
+	asked := voice.DecisionRequest{Model: "decision-medium", Questions: []voice.Question{{Name: "question"}}}
+	if _, err := up.Decide(context.Background(), asked); err == nil || !strings.Contains(err.Error(), "probability") {
 		t.Fatalf("error %v", err)
 	}
 }

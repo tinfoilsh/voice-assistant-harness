@@ -14,8 +14,7 @@ import (
 
 const (
 	decisionPath = "/v1/decisions"
-	// A decision asks one yes-or-no question, under this name.
-	decisionQuestion  = "question"
+	// A decision asks yes-or-no questions.
 	decisionPredicate = "predicate"
 	decisionBytes     = 64 << 10
 )
@@ -39,31 +38,39 @@ type decisionAnswers struct {
 	} `json:"answers"`
 }
 
-// Decide returns how likely the answer to a yes-or-no question about a text
-// is yes.
-func (c *caller) Decide(ctx context.Context, request voice.DecisionRequest) (float64, error) {
-	payload, err := json.Marshal(decisionBody{Model: request.Model, Input: request.Input, Questions: []decisionItem{
-		{Type: decisionPredicate, Name: decisionQuestion, Instructions: request.Question},
-	}})
+// Decide returns, for each yes-or-no question about a text, how likely its
+// answer is yes.
+func (c *caller) Decide(ctx context.Context, request voice.DecisionRequest) (map[string]float64, error) {
+	questions := make([]decisionItem, len(request.Questions))
+	for index, question := range request.Questions {
+		questions[index] = decisionItem{Type: decisionPredicate, Name: question.Name, Instructions: question.Instructions}
+	}
+	payload, err := json.Marshal(decisionBody{Model: request.Model, Input: request.Input, Questions: questions})
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	response, err := c.post(ctx, decisionPath, bytes.NewReader(payload))
 	if err != nil {
-		return 0, fmt.Errorf("the decision model could not be reached: %w", err)
+		return nil, fmt.Errorf("the decision model could not be reached: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return 0, refusal("the decision model", response)
+		return nil, refusal("the decision model", response)
 	}
 	var decoded decisionAnswers
 	if err := json.NewDecoder(io.LimitReader(response.Body, decisionBytes)).Decode(&decoded); err != nil {
-		return 0, fmt.Errorf("the decision model's answer could not be read: %w", err)
+		return nil, fmt.Errorf("the decision model's answer could not be read: %w", err)
 	}
+	answers := map[string]float64{}
 	for _, answer := range decoded.Answers {
-		if answer.Name == decisionQuestion && answer.Probability != nil {
-			return *answer.Probability, nil
+		if answer.Probability != nil {
+			answers[answer.Name] = *answer.Probability
 		}
 	}
-	return 0, errors.New("the decision model gave no probability")
+	for _, question := range request.Questions {
+		if _, answered := answers[question.Name]; !answered {
+			return nil, errors.New("the decision model gave no probability")
+		}
+	}
+	return answers, nil
 }
