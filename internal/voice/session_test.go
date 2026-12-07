@@ -566,9 +566,12 @@ func TestTypedTurnAndEarlierConversation(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Typed answer."}}}
 	c := newClient(t, up, "")
 	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputAudio, Transcript: "Earlier question"}}}})
-	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleAssistant, Content: []Content{{Type: ContentOutputAudio, Transcript: "Earlier answer."}}}})
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleAssistant, Status: ItemIncomplete, Content: []Content{{Type: ContentOutputAudio, Transcript: "Earlier answer."}}}})
 	if len(up.requests) != 0 {
 		t.Fatal("an entry of an earlier conversation was answered")
+	}
+	if restored := c.items(); restored[0].Status != ItemCompleted || restored[1].Status != ItemIncomplete {
+		t.Fatalf("restored %+v", restored)
 	}
 	c.typed("A typed question")
 	c.playAll(1)

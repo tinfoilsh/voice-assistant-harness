@@ -470,7 +470,11 @@ func (s *Session) createItem(event ClientEvent) {
 		return
 	}
 	added := *item
-	added.ID, added.Status, added.Speakers = s.newItemID(), ItemCompleted, slices.Clone(item.Speakers)
+	added.ID, added.Speakers = s.newItemID(), slices.Clone(item.Speakers)
+	// A reply that was cut off stays one in a conversation that is restored.
+	if added.Status != ItemIncomplete {
+		added.Status = ItemCompleted
+	}
 	s.items = append(s.items, added)
 	s.continued = 0
 	s.mu.Unlock()
