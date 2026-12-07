@@ -1,26 +1,12 @@
 import { Capture } from "./capture.js";
 import { VoiceConnection, type ConnectionOptions } from "./connection.js";
-import { Endpointer, WINDOW_MS, WINDOW_SAMPLES, type EndpointEvent, type EndpointerOptions } from "./endpointer.js";
-import { TURN_SAMPLES } from "./logmel.js";
 import { decodePCM, encodePCM } from "./pcm.js";
 import { Player } from "./player.js";
-import type { ClientEvent, Config, ConfigUpdate, Message, ServerEvent } from "./protocol.js";
-import { TurnDetector } from "./turn.js";
-import { SpeechDetector, type DetectorOptions } from "./vad.js";
-
-/** Audio kept from before a segment opened, so that its first sounds are not lost. */
-const PREROLL_MS = 320;
-/** Speech needed to interrupt a reply that is audible; echoes are often shorter. */
-const BARGE_IN_SPEECH_MS = 280;
-/** Time set aside for the end-of-turn model's answer, about twice what it takes on a fast desktop processor. */
-const TURN_CHECK_LEAD_MS = 256;
-/** The probability from which the end-of-turn model counts a turn as complete. */
-const TURN_COMPLETE = 0.5;
+import { INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, type FunctionTool, type Item, type ServerEvent, type Session, type SessionUpdate } from "./protocol.js";
 
 /** A function the model may call; it runs in the page. */
 export interface Tool {
-  /** The function's definition in the chat completions format. */
-  definition: { type: "function"; function: { name: string; description?: string; parameters?: unknown } };
+  definition: FunctionTool;
   /** Returns what the model reads as the result. */
   run: (args: Record<string, unknown>) => unknown | Promise<unknown>;
 }
@@ -29,29 +15,16 @@ export interface Tool {
 export type Activity = "idle" | "listening" | "hearing" | "thinking" | "speaking";
 
 export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serverKey" | "credential" | "connect"> {
-  /** Settings the session opens with; `messages` restores an earlier conversation. */
-  session?: ConfigUpdate;
+  /** Settings the session opens with. */
+  session?: SessionUpdate;
+  /** An earlier conversation to go on from: the `items` of the assistant that held it. */
+  items?: Item[];
   tools?: Tool[];
-  /** Where the page serves the speech detector's model and runtime. */
-  detector: DetectorOptions;
-  /**
-   * Where the page serves the end-of-turn model and its runtime. With it, a
-   * turn that does not sound complete is held open for a longer silence.
-   */
-  turnDetector?: DetectorOptions;
-  endpointing?: EndpointerOptions;
-  /**
-   * Whether speaking over a reply interrupts it. With "off" the microphone is
-   * ignored while a reply is audible, for speakers without echo cancellation.
-   */
-  bargeIn?: "speech" | "off";
   /** Audio buffered before a reply starts playing. */
   prebufferMs?: number;
   /** Every event of the session, as the harness sent it. */
   onEvent?: (event: ServerEvent) => void;
   onActivity?: (activity: Activity) => void;
-  /** Each decision of turn detection, as it is made. */
-  onEndpoint?: (event: EndpointEvent) => void;
   /** The session ended; `error` is set unless the page closed it. */
   onClose?: (error?: Error) => void;
   onLevel?: (rms: number) => void;
@@ -62,44 +35,38 @@ interface Reply {
   id: string;
   /** The player's number for the reply, once the page may play audio. */
   playing: number | undefined;
-  audible: boolean;
-  /** Playback was stopped here; audio that still arrives is dropped. */
-  stopped: boolean;
+  /** Set once playback was stopped: the samples played until then. Audio that still arrives is dropped. */
+  stopped: Promise<number> | undefined;
   done: boolean;
 }
 
-/** A spoken conversation with the harness from a web page. */
+/**
+ * A spoken conversation with the harness from a web page. The page sends what
+ * its microphone captures and plays what comes back; the harness finds the
+ * turns, decides when to answer and when a reply is interrupted.
+ */
 export class VoiceAssistant {
-  /** The conversation as the caller heard it, to restore it in a later session. */
-  history: Message[] = [];
-  config!: Config;
+  /** The session's settings. */
+  session!: Session;
+  /** The conversation as the caller heard it; pass it as `items` to go on from it in a later session. */
+  items: Item[] = [];
+  /** The audio sent so far, in milliseconds. The harness names places in it: `audio_start_ms`, `audio_end_ms`. */
+  audioSentMs = 0;
 
   private readonly options: AssistantOptions;
   private readonly connection: VoiceConnection;
   private readonly tools: Map<string, Tool>;
-  private readonly endpointer: Endpointer;
-  private bargeIn: "speech" | "off";
   private capture: Capture | undefined;
-  private detector: SpeechDetector | undefined;
-  private turnDetector: TurnDetector | undefined;
-  private turnHold = true;
   private player: Player | undefined;
   private reply: Reply | undefined;
   private activity: Activity = "idle";
   private listening = false;
-  private segmentOpen = false;
-  private preroll: Int16Array[] = [];
-  /** The windows of the turn under way, as far back as the end-of-turn model reads. */
-  private turnAudio: Int16Array[] | undefined;
-  /** Windows wait here so that they are scored in order. */
-  private scoring: Promise<void> = Promise.resolve();
+  private hearing = false;
 
   private constructor(options: AssistantOptions) {
     this.options = options;
-    this.bargeIn = options.bargeIn ?? "speech";
-    this.tools = new Map((options.tools ?? []).map((tool) => [tool.definition.function.name, tool]));
-    this.endpointer = new Endpointer({ checkLeadMs: options.turnDetector ? TURN_CHECK_LEAD_MS : undefined, ...options.endpointing });
-    const session: ConfigUpdate = { ...options.session };
+    this.tools = new Map((options.tools ?? []).map((tool) => [tool.definition.name, tool]));
+    const session: SessionUpdate = { ...options.session };
     if (options.tools?.length) session.tools = options.tools.map((tool) => tool.definition);
     this.connection = new VoiceConnection({
       url: options.url,
@@ -118,7 +85,8 @@ export class VoiceAssistant {
   /** Opens a session. Call from a click, so that the browser lets the page play audio. */
   static async create(options: AssistantOptions): Promise<VoiceAssistant> {
     const assistant = new VoiceAssistant(options);
-    assistant.config = await assistant.connection.open();
+    assistant.session = await assistant.connection.open();
+    for (const item of options.items ?? []) assistant.connection.send({ type: "conversation.item.create", item });
     await assistant.unlockAudio();
     return assistant;
   }
@@ -131,9 +99,10 @@ export class VoiceAssistant {
   async unlockAudio(): Promise<void> {
     this.player ??= await Player.create(
       {
-        onStarted: (reply, played) => this.onPlayback(reply, played, { started: true }),
-        onProgress: (reply, played) => this.onPlayback(reply, played, {}),
-        onDrained: (reply, played) => this.onPlayback(reply, played, { drained: true }),
+        onStarted: (playing) => this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.started", response_id: reply.id })),
+        onProgress: () => {},
+        onDrained: (playing, played) =>
+          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.stopped", response_id: reply.id, audio_end_ms: milliseconds(played) })),
       },
       this.options.prebufferMs,
     );
@@ -161,37 +130,44 @@ export class VoiceAssistant {
     this.listen(false);
   }
 
-  /** Starts or stops turning captured audio into turns. */
+  /** Starts or stops sending captured audio. The harness ends a turn that is open when the audio stops. */
   listen(on: boolean): void {
     if (on === this.listening) return;
     this.listening = on;
     this.capture?.enable(on, on);
-    if (!on) this.dropSegment();
+    if (!on) this.hearing = false;
     this.rest();
   }
 
-  /** Sends a typed turn. */
+  /** Sends a typed turn and asks for its reply. */
   sendText(text: string): void {
-    this.connection.send({ type: "text", text });
+    this.connection.send(
+      { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } },
+      { type: "response.create" },
+    );
+  }
+
+  /** Asks for a reply to the conversation so far: with `respond: "on_request"` nothing else starts one. */
+  respond(): void {
+    this.connection.send({ type: "response.create" });
+  }
+
+  /** Ends the caller's turn, for a session whose `turn_detection` is `null`. */
+  endTurn(): void {
+    this.connection.send({ type: "input_audio_buffer.commit" });
   }
 
   /** Changes settings; a reply under way keeps the ones it started with. */
-  update(settings: ConfigUpdate): void {
+  update(settings: SessionUpdate): void {
     this.connection.send({ type: "session.update", session: settings });
-  }
-
-  setBargeIn(mode: "speech" | "off"): void {
-    this.bargeIn = mode;
-  }
-
-  /** Whether a turn that does not sound complete is held open. It takes a `turnDetector`. */
-  setTurnHold(on: boolean): void {
-    this.turnHold = on;
   }
 
   /** Stops the reply under way. */
   async stop(): Promise<void> {
-    await this.interrupt("stop");
+    const reply = this.reply;
+    if (!reply || reply.done) return;
+    this.connection.send({ type: "response.cancel", response_id: reply.id });
+    await this.silence(reply);
   }
 
   async close(): Promise<void> {
@@ -201,17 +177,17 @@ export class VoiceAssistant {
 
   private async release(): Promise<void> {
     this.listening = false;
-    const { capture, player, detector, turnDetector } = this;
-    this.capture = this.player = this.detector = this.turnDetector = undefined;
-    await Promise.allSettled([capture?.close(), player?.close(), detector?.close(), turnDetector?.close()]);
+    const { capture, player } = this;
+    this.capture = this.player = undefined;
+    await Promise.allSettled([capture?.close(), player?.close()]);
   }
 
   private async prepareCapture(): Promise<Capture> {
-    this.detector ??= await SpeechDetector.create(this.options.detector);
-    this.turnDetector ??= this.options.turnDetector && (await TurnDetector.create(this.options.turnDetector));
     this.capture ??= await Capture.create({
       onFrame: (pcm) => {
-        this.scoring = this.scoring.then(() => this.onWindow(pcm)).catch(() => {});
+        if (!this.listening) return;
+        this.connection.send({ type: "input_audio_buffer.append", audio: encodePCM(pcm) });
+        this.audioSentMs += (pcm.length * 1000) / INPUT_SAMPLE_RATE;
       },
       onLevel: this.options.onLevel,
       onMicrophoneEnded: () => {
@@ -232,156 +208,75 @@ export class VoiceAssistant {
   /** Shows what the assistant does when no reply is under way. */
   private rest(): void {
     if (this.reply && !this.reply.done) return;
-    if (this.listening && this.endpointer.inSegment && this.endpointer.confirmed) this.setActivity("hearing");
+    if (this.hearing) this.setActivity("hearing");
     else this.setActivity(this.listening ? "listening" : "idle");
   }
 
-  private async onWindow(pcm: Int16Array): Promise<void> {
-    const detector = this.detector;
-    if (!detector || !this.listening) return;
-    if (this.bargeIn === "off" && this.reply?.audible) {
-      // Half-duplex: the microphone is ignored while the assistant is audible.
-      this.dropSegment();
-      this.remember(pcm);
-      return;
-    }
-    const events = this.endpointer.feed(await detector.probability(pcm));
-    if (!this.listening) return;
-    const outgoing: ClientEvent[] = [];
-    if (events.some((event) => event.kind === "segment_start")) {
-      this.segmentOpen = true;
-      for (const earlier of this.preroll) outgoing.push({ type: "audio", audio: encodePCM(earlier) });
-      this.turnAudio ??= [...this.preroll];
-    }
-    if (this.segmentOpen) outgoing.push({ type: "audio", audio: encodePCM(pcm) });
-    this.remember(pcm);
-    this.turnAudio?.push(pcm);
-    if (this.turnAudio && this.turnAudio.length > TURN_SAMPLES / WINDOW_SAMPLES) this.turnAudio.shift();
-    for (const event of events) {
-      // A check is reported once it has its answer.
-      if (event.kind !== "turn_check") this.options.onEndpoint?.(event);
-      if (event.kind === "speech_confirmed") {
-        if (!this.reply || this.reply.done) this.setActivity("hearing");
-      } else if (event.kind === "segment_end") {
-        this.segmentOpen = false;
-        outgoing.push({ type: "segment.end", discard: !event.confirmed });
-        if (!event.confirmed) this.rest();
-      } else if (event.kind === "turn_end") {
-        outgoing.push({ type: "turn.end" });
-      }
-    }
-    if (!this.endpointer.turnOpen && !this.endpointer.inSegment) this.turnAudio = undefined;
-    if (outgoing.length) this.connection.send(...outgoing);
-    const reply = this.reply;
-    if (reply && !reply.done && !reply.stopped && this.endpointer.inSegment && this.endpointer.confirmed) {
-      const needed = reply.audible ? BARGE_IN_SPEECH_MS : 0;
-      if (this.endpointer.voicedMs >= needed) void this.interrupt("barge_in");
-    }
-    if (events.some((event) => event.kind === "turn_check")) await this.checkTurn();
+  /** Stops a reply's playback at once and resolves with the samples that were played. */
+  private silence(reply: Reply): Promise<number> {
+    reply.stopped ??= reply.playing !== undefined && this.player ? this.player.flush(reply.playing) : Promise.resolve(0);
+    return reply.stopped;
   }
 
-  /** Asks the end-of-turn model about the turn so far, and holds the turn open unless it sounds complete. */
-  private async checkTurn(): Promise<void> {
-    const windows = this.turnAudio;
-    // The answer occupies the thread that feeds the player, so nothing is asked while a reply is audible.
-    if (!this.turnDetector || !this.turnHold || !windows || this.reply?.audible) return;
-    const audio = new Int16Array(windows.length * WINDOW_SAMPLES);
-    windows.forEach((window, index) => audio.set(window, index * WINDOW_SAMPLES));
-    const started = performance.now();
-    const probability = await this.turnDetector.probability(audio);
-    if (probability < TURN_COMPLETE) this.endpointer.hold();
-    this.options.onEndpoint?.({ kind: "turn_check", probability, inferenceMs: performance.now() - started });
-  }
-
-  private remember(pcm: Int16Array): void {
-    this.preroll.push(pcm);
-    if (this.preroll.length > Math.round(PREROLL_MS / WINDOW_MS)) this.preroll.shift();
-  }
-
-  /** Abandons the segment under way, as a sound that was not speech. */
-  private dropSegment(): void {
-    if (this.segmentOpen) {
-      this.segmentOpen = false;
-      this.connection.send({ type: "segment.end", discard: true });
-    }
-    this.turnAudio = undefined;
-    this.endpointer.reset();
-    this.detector?.reset();
-  }
-
-  private async interrupt(reason: "stop" | "barge_in"): Promise<void> {
-    const reply = this.reply;
-    if (!reply || reply.done || reply.stopped) return;
-    const played = await this.silence(reply);
-    this.connection.send({ type: "response.cancel", response: reply.id, played_samples: played, reason });
-  }
-
-  /** Stops a reply's playback at once and returns the samples that were played. */
-  private async silence(reply: Reply): Promise<number> {
-    reply.stopped = true;
-    reply.audible = false;
-    if (reply.playing === undefined || !this.player) return 0;
-    return this.player.flush(reply.playing);
-  }
-
-  private onPlayback(playing: number, played: number, state: { started?: boolean; drained?: boolean }): void {
+  private onPlayback(playing: number, report: (reply: Reply) => Parameters<VoiceConnection["send"]>[number]): void {
     const reply = this.reply;
     if (!reply || reply.playing !== playing || reply.stopped) return;
-    if (state.started) {
-      reply.audible = true;
-      this.setActivity("speaking");
-    }
-    if (state.drained) reply.audible = false;
-    this.connection.send({ type: "playback", response: reply.id, played_samples: played, ...state });
+    const event = report(reply);
+    if (event.type === "output_audio_buffer.started" && !reply.done) this.setActivity("speaking");
+    this.connection.send(event);
   }
 
   private onEvent(event: ServerEvent): void {
     switch (event.type) {
       case "session.updated":
-        this.config = event.config;
+        this.session = event.session;
         break;
-      case "response.start": {
+      case "input_audio_buffer.speech_started":
+        this.hearing = this.listening;
+        this.rest();
+        break;
+      case "input_audio_buffer.speech_stopped":
+        this.hearing = false;
+        this.rest();
+        break;
+      case "conversation.item.done":
+        this.items.push(event.item);
+        break;
+      case "conversation.item.deleted":
+        this.items = this.items.filter((item) => item.id !== event.item_id);
+        break;
+      case "response.created": {
         const previous = this.reply;
         if (previous && !previous.done) void this.silence(previous);
-        this.reply = { id: event.response, playing: this.player?.running ? this.player.begin() : undefined, audible: false, stopped: false, done: false };
+        this.reply = { id: event.response.id, playing: this.player?.running ? this.player.begin() : undefined, stopped: undefined, done: false };
         this.setActivity("thinking");
         break;
       }
-      case "audio": {
-        const reply = this.current(event.response);
-        if (reply?.playing !== undefined) this.player?.push(reply.playing, decodePCM(event.audio));
+      case "response.output_audio.delta": {
+        const reply = this.current(event.response_id);
+        if (reply?.playing !== undefined) this.player?.push(reply.playing, decodePCM(event.delta));
         break;
       }
-      case "audio.end": {
-        const reply = this.current(event.response);
+      case "response.output_audio.done": {
+        const reply = this.current(event.response_id);
         if (reply?.playing !== undefined) this.player?.end(reply.playing);
         break;
       }
-      case "playback.stop": {
-        const reply = this.reply?.id === event.response ? this.reply : undefined;
-        const answer = (played: number) =>
-          this.connection.send({ type: "playback", response: event.response, played_samples: played, stopped: true });
-        if (reply && !reply.stopped) void this.silence(reply).then(answer);
-        else answer(0);
+      case "output_audio_buffer.clear": {
+        const reply = this.reply?.id === event.response_id ? this.reply : undefined;
+        void (reply ? this.silence(reply) : Promise.resolve(0)).then((played) =>
+          this.connection.send({ type: "output_audio_buffer.cleared", response_id: event.response_id, audio_end_ms: milliseconds(played) }),
+        );
         break;
       }
-      case "tool.call":
-        void this.runTool(event.call.id, event.call.function.name, event.call.function.arguments);
+      case "response.function_call_arguments.done":
+        void this.runTool(event.call_id, event.name, event.arguments);
         break;
       case "response.done":
-        if (this.reply?.id === event.response) {
+        if (this.reply?.id === event.response.id) {
           this.reply.done = true;
-          this.reply.audible = false;
           this.rest();
         }
-        break;
-      case "history":
-        this.history = event.messages ?? [];
-        break;
-      case "turn.dropped":
-      case "turn.passed":
-      case "error":
-        this.rest();
         break;
     }
     this.options.onEvent?.(event);
@@ -401,6 +296,14 @@ export class VoiceAssistant {
     } catch (error) {
       output = { error: error instanceof Error ? error.message : String(error) };
     }
-    this.connection.send({ type: "tool.result", call, output: typeof output === "string" ? output : JSON.stringify(output ?? null) });
+    this.connection.send({
+      type: "conversation.item.create",
+      item: { type: "function_call_output", call_id: call, output: typeof output === "string" ? output : JSON.stringify(output ?? null) },
+    });
   }
+}
+
+/** The place in a reply's audio that `samples` played samples reach. */
+function milliseconds(samples: number): number {
+  return Math.round((samples * 1000) / OUTPUT_SAMPLE_RATE);
 }

@@ -1,103 +1,206 @@
+/**
+ * The events a client and the harness exchange. They are named and shaped
+ * after OpenAI's Realtime API where the two do the same thing; what the
+ * Realtime API does not have is marked.
+ */
+
 /** Rate of the mono 16-bit PCM a client sends. */
 export const INPUT_SAMPLE_RATE = 16000;
 /** Rate of the mono 16-bit PCM a client plays. */
 export const OUTPUT_SAMPLE_RATE = 24000;
 
-/** One entry of a conversation, in the chat completions format. */
-export interface Message {
-  role: string;
-  content: string | null;
-  tool_calls?: ToolCall[];
-  tool_call_id?: string;
+export interface AudioFormat {
+  type: "audio/pcm";
+  rate: number;
 }
 
-export interface ToolCall {
-  id: string;
-  type: string;
-  function: { name: string; arguments: string };
+/**
+ * How the harness finds the end of a turn in the audio. With `semantic_vad` a
+ * turn whose words do not sound finished is given longer to go on, and
+ * `eagerness` is how soon the assistant answers. With `server_vad` silence
+ * alone decides.
+ */
+export type TurnDetection =
+  | { type: "semantic_vad"; eagerness?: "low" | "medium" | "high" | "auto" }
+  | { type: "server_vad"; threshold?: number; prefix_padding_ms?: number; silence_duration_ms?: number };
+
+/** A function the model may call: the client runs it and returns its result. */
+export interface FunctionTool {
+  type: "function";
+  name: string;
+  description?: string;
+  /** JSON Schema of the arguments. */
+  parameters?: unknown;
 }
 
 /** What a client chooses for its session. */
-export interface Config {
+export interface Session {
+  type: "realtime";
   instructions: string;
   model: string;
-  reasoning_effort: string;
-  transcriber: string;
-  speech_model: string;
-  voice: string;
-  speed: number;
-  /** Function definitions in the chat completions format. */
-  tools: unknown[] | null;
-  /**
-   * Answer only the spoken turns meant for the assistant: `gate_model` judges
-   * each turn, and the assistant speaks from the probability `gate_threshold`
-   * on. It reads the turn and the `gate_context` lines said before it. `name`
-   * is what people call the assistant.
-   */
-  gate: boolean;
-  gate_model: string;
-  gate_threshold: number;
-  gate_context: number;
-  name: string;
+  reasoning: { effort: string };
+  tools: FunctionTool[];
+  audio: {
+    input: {
+      format: AudioFormat;
+      /** The realtime recognizer. */
+      transcription: { model: string };
+      /** `null`: the client ends each turn with `input_audio_buffer.commit`. */
+      turn_detection: TurnDetection | null;
+    };
+    /** The voice: the speech model, one of its voices, and the playback speed. */
+    output: { format: AudioFormat; model: string; voice: string; speed: number };
+  };
+  // The settings below are not in the Realtime API.
+  /** What people call the assistant. */
+  assistant_name: string;
   /**
    * Tell the people who speak apart by their voices: each spoken turn names
    * its speakers, numbered in the order they were first heard. The service
    * leaves it off when it has no diarizer.
    */
-  diarize: boolean;
+  multiple_speakers: boolean;
+  /**
+   * When a spoken turn is answered: always, only when it is meant for the
+   * assistant (for several people in a room), or only on `response.create`.
+   */
+  respond: "always" | "when_addressed" | "on_request";
+  /**
+   * What speech does to a reply that is being played: any speech stops it,
+   * only speech meant to stop or redirect it does, or the microphone is
+   * ignored until the reply ends (for speakers without echo cancellation).
+   */
+  interruptions: "any_speech" | "intentional" | "off";
 }
 
-/** Changes the settings it names; `messages` replaces the conversation so far. */
-export type ConfigUpdate = Partial<Config> & { messages?: Message[] };
+type DeepPartial<T> = T extends (infer _)[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
 
-export type ClientEvent =
-  | { type: "session.update"; session?: ConfigUpdate; credential?: string }
-  | { type: "audio"; audio: string }
-  | { type: "segment.end"; discard?: boolean }
-  | { type: "turn.end" }
-  | { type: "text"; text: string }
-  | { type: "response.cancel"; response: string; played_samples?: number; reason?: "stop" | "barge_in" }
-  | { type: "playback"; response: string; played_samples: number; started?: boolean; drained?: boolean; stopped?: boolean }
-  | { type: "tool.result"; call: string; output: string };
+/** Changes the settings it names. `turn_detection` is replaced as a whole. */
+export type SessionUpdate = DeepPartial<Session>;
 
-/** How a reply ended and what of it the caller heard. */
-export interface Summary {
-  status: "completed" | "interrupted" | "error";
+/** Words of a message: `text` when they were typed, `transcript` when they were spoken. */
+export interface Content {
+  type: "input_text" | "input_audio" | "output_text" | "output_audio";
+  text?: string;
+  transcript?: string;
+}
+
+/** One entry of a conversation, as it was heard. */
+export type Item =
+  | {
+      id?: string;
+      type: "message";
+      role: "user" | "assistant";
+      /** `incomplete`: a reply that was cut off; its words end where playback stopped. */
+      status?: "completed" | "incomplete" | "in_progress";
+      content: Content[];
+      /** Who spoke in a spoken turn, the one who spoke most first. Not in the Realtime API. */
+      speakers?: number[];
+    }
+  | { id?: string; type: "function_call"; status?: string; call_id: string; name: string; arguments: string }
+  | { id?: string; type: "function_call_output"; status?: string; call_id: string; output: string };
+
+export type ClientEvent = { event_id?: string } & (
+  | { type: "session.update"; session?: SessionUpdate; credential?: string }
+  /** Audio of the microphone, all of it: the harness finds the speech. */
+  | { type: "input_audio_buffer.append"; audio: string }
+  /** With turn detection off: the caller's turn ends here. */
+  | { type: "input_audio_buffer.commit" }
+  /** Drops the speech under way. */
+  | { type: "input_audio_buffer.clear" }
+  /** A typed turn, the result of a function call, or an entry of an earlier conversation. */
+  | { type: "conversation.item.create"; item: Item }
+  | { type: "conversation.item.delete"; item_id: string }
+  | { type: "response.create" }
+  | { type: "response.cancel"; response_id?: string }
+  /** The first sample of a reply was played. */
+  | { type: "output_audio_buffer.started"; response_id: string }
+  /** All of a reply's audio was played. */
+  | { type: "output_audio_buffer.stopped"; response_id: string; audio_end_ms?: number }
+  /** Playback was stopped where the harness asked, after this much audio. */
+  | { type: "output_audio_buffer.cleared"; response_id: string; audio_end_ms: number }
+);
+
+export interface ErrorDetail {
+  type: "invalid_request_error" | "server_error";
+  /** `session_ended` comes last: the session is over. */
+  code: "invalid_event" | "invalid_settings" | "transcription_failed" | "diarization_failed" | "response_failed" | "session_ended";
+  message: string;
+  event_id?: string;
+}
+
+/**
+ * What the decision model found about a turn, as far as each was asked: how
+ * likely the turn was meant for the assistant, how likely it was finished,
+ * and how likely it was meant to stop the reply it was said over. `held`: the
+ * reply waited for the turn to go on. Not in the Realtime API.
+ */
+export interface Judgment {
+  addressed?: number;
+  complete?: number;
+  interruption?: number;
+  held?: boolean;
+  note?: string;
+}
+
+/** What the caller heard of a reply and how long its steps took. Not in the Realtime API. */
+export interface Metrics {
   reason: string;
   text_generated: string;
   text_heard: string;
   heard_all: boolean;
   heard_text_is_estimate: boolean;
   position_source: string;
-  played_samples: number;
-  audio_samples: number;
-  onset_sample: number | null;
-  tool_calls: string[] | null;
-  config: Config;
+  played_ms: number;
+  audio_ms: number;
+  onset_ms: number | null;
+  tool_calls: string[];
   reasoning_tokens: number;
   timings_ms: Record<string, number>;
 }
 
+export interface Response {
+  id: string;
+  object: "realtime.response";
+  status: "in_progress" | "completed" | "cancelled" | "failed" | "incomplete";
+  status_details?: { type: string; reason?: "turn_detected" | "client_cancelled" | "max_output_tokens"; error?: ErrorDetail };
+  /** The reply's items as the caller heard them. */
+  output: Item[];
+  judgment?: Judgment;
+  metrics?: Metrics;
+}
+
 export type ServerEvent =
-  | { type: "session.ready"; config: Config }
-  | { type: "session.updated"; config: Config }
-  | { type: "recognizer"; state: "connecting" | "ready" | "error"; message?: string }
-  | { type: "transcript.partial"; turn: number; text: string }
-  | { type: "diarizer"; state: "connecting" | "ready" | "error"; message?: string }
-  /** `speakers` is who spoke in the turn, the one who spoke most first; absent when unknown. */
-  | { type: "transcript.final"; turn?: number; text: string; source: "spoken" | "typed"; speakers?: number[] }
-  | { type: "turn.dropped"; turn: number; reason: string }
-  /** The gate found a turn was not meant for the assistant: it was heard and is not answered. */
-  | { type: "turn.passed"; turn: number; reason: string; probability?: number }
-  | { type: "response.start"; response: string; config: Config; turn?: number; merged?: boolean; probability?: number; reason?: string }
-  | { type: "response.reasoning"; response: string; delta: string }
-  | { type: "response.text"; response: string; delta: string }
-  | { type: "tool.call"; response: string; call: ToolCall }
-  | { type: "audio"; response: string; audio: string; first_sample?: number }
-  | { type: "audio.onset"; response: string; sample: number }
-  | { type: "audio.end"; response: string; samples: number }
-  | { type: "playback.stop"; response: string }
-  | { type: "response.done"; response: string; done: Summary }
-  | { type: "history"; messages?: Message[]; reason: string }
-  | { type: "notice"; message: string }
-  | { type: "error"; scope: string; message: string; turn?: number };
+  | { type: "session.created"; session: Session }
+  | { type: "session.updated"; session: Session }
+  /** Someone is talking; the times are places in the audio the client has sent. */
+  | { type: "input_audio_buffer.speech_started"; item_id: string; audio_start_ms: number }
+  | { type: "input_audio_buffer.speech_stopped"; item_id: string; audio_end_ms: number }
+  /** A turn ended. */
+  | { type: "input_audio_buffer.committed"; item_id: string }
+  | { type: "conversation.item.input_audio_transcription.delta"; item_id: string; delta: string }
+  /** The words of a turn; an empty transcript means nothing was said. `speakers` is not in the Realtime API. */
+  | { type: "conversation.item.input_audio_transcription.completed"; item_id: string; transcript?: string; speakers?: number[] }
+  | { type: "conversation.item.input_audio_transcription.failed"; item_id: string; error: ErrorDetail }
+  /** An item is part of the conversation, as it was heard. */
+  | { type: "conversation.item.done"; item: Item }
+  | { type: "conversation.item.deleted"; item_id: string }
+  | { type: "response.created"; response: Response }
+  | { type: "response.reasoning_text.delta"; response_id: string; delta: string }
+  | { type: "response.output_item.added"; response_id: string; item: Item }
+  /** Words of the reply. */
+  | { type: "response.output_audio_transcript.delta"; response_id: string; item_id: string; delta: string }
+  /** Audio of the reply, as base64. */
+  | { type: "response.output_audio.delta"; response_id: string; item_id: string; delta: string }
+  /** No more audio follows for the reply. */
+  | { type: "response.output_audio.done"; response_id: string }
+  /** The model calls a function: answer with a `function_call_output` item. */
+  | { type: "response.function_call_arguments.done"; response_id: string; item_id: string; call_id: string; name: string; arguments: string }
+  | { type: "response.done"; response: Response }
+  | { type: "error"; error: ErrorDetail }
+  // The events below are not in the Realtime API.
+  /** A turn gets no reply. */
+  | { type: "response.skipped"; item_id: string; reason: "not_addressed" | "turn_continued" | "not_an_interruption"; judgment?: Judgment }
+  /** Stop playing the reply now, and answer with `output_audio_buffer.cleared`. */
+  | { type: "output_audio_buffer.clear"; response_id: string }
+  | { type: "service.status"; service: "transcription" | "diarization"; state: "connecting" | "ready" | "error"; message?: string };

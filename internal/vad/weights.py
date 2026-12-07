@@ -2,6 +2,8 @@
 
     python weights.py <silero_vad.onnx> <clip.s16le>
 
+The ONNX file is `src/silero_vad/data/silero_vad.onnx` of snakers4/silero-vad
+at tag v6.3 (SHA-256 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31).
 Needs numpy, onnx and onnxruntime. The weights are the tensors of the model's
 16 kHz branch as little-endian float32, in the order vad.go reads them. The
 reference is what onnxruntime answers for each 512-sample window of the clip,

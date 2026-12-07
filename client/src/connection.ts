@@ -1,5 +1,5 @@
 import { Handshake, type Transport } from "@tinfoilsh/noise";
-import type { ClientEvent, Config, ConfigUpdate, ServerEvent } from "./protocol.js";
+import type { ClientEvent, ServerEvent, Session, SessionUpdate } from "./protocol.js";
 
 const SUBPROTOCOL = "tinfoil-noise-v1";
 const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
@@ -62,7 +62,8 @@ export interface ConnectionOptions {
    * token is passed on. Leave out when a relay adds its own to the request.
    */
   credential?: () => string | undefined | Promise<string | undefined>;
-  session?: ConfigUpdate;
+  /** Settings the session opens with. */
+  session?: SessionUpdate;
   onEvent: (event: ServerEvent) => void;
   /** Called once when the session ends; `error` is set unless the client closed it. */
   onClose: (error?: Error) => void;
@@ -95,7 +96,7 @@ export class VoiceConnection {
   }
 
   /** Opens the session and resolves with its settings once the harness is ready. */
-  async open(): Promise<Config> {
+  async open(): Promise<Session> {
     const connect = this.options.connect ?? ((url, protocol) => new WebSocket(url, protocol) as unknown as Socket);
     const socket = connect(this.options.url, SUBPROTOCOL);
     this.socket = socket;
@@ -122,14 +123,14 @@ export class VoiceConnection {
       this.write({ type: "session.update", credential: this.credential, session: this.options.session ?? {} });
       let first: ServerEvent | undefined;
       while (!first) first = this.unseal(await this.until(() => this.inbox.shift()));
-      if (first.type !== "session.ready") {
-        throw new Error(first.type === "error" ? first.message : "the harness did not start the session");
+      if (first.type !== "session.created") {
+        throw new Error(first.type === "error" ? first.error.message : "the harness did not start the session");
       }
       this.ready = true;
       this.refresh = setInterval(() => void this.passCredential(), CREDENTIAL_CHECK_MS);
       this.options.onEvent(first);
       for (const early of this.inbox.splice(0)) this.receive(early);
-      return first.config;
+      return first.session;
     } catch (error) {
       this.closed = true;
       socket.close();
@@ -206,7 +207,7 @@ export class VoiceConnection {
     }
     if (!event) return;
     this.options.onEvent(event);
-    if (event.type === "error" && event.scope === "session") this.end(new Error(event.message));
+    if (event.type === "error" && event.error.code === "session_ended") this.end(new Error(event.error.message));
   }
 
   /** Opens one sealed message and returns the event it completes, if any. */
