@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -34,8 +35,12 @@ type Service struct {
 	base   string
 	client *http.Client
 	// diarizers are the enclaves of the diarization service. A session's
-	// connection goes to one of them, and the next goes to the one after.
+	// first connection goes to one of them, so that sessions spread over
+	// them, and each further one goes to the one after.
 	diarizers []*diarizerEnclave
+	// first picks, among so many enclaves, the one of a session's first
+	// connection.
+	first func(enclaves int) int
 }
 
 // diarizerEnclave is one address of the diarization service.
@@ -57,13 +62,13 @@ func Attest(ctx context.Context, host string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{base: "https://" + host, client: verified.Client}, nil
+	return &Service{base: "https://" + host, client: verified.Client, first: rand.IntN}, nil
 }
 
 // Unverified reaches a router at base without attestation, for tests and
-// local development.
+// local development. Its sessions start at the first diarizer.
 func Unverified(base string, client *http.Client) *Service {
-	return &Service{base: strings.TrimRight(base, "/"), client: client}
+	return &Service{base: strings.TrimRight(base, "/"), client: client, first: func(int) int { return 0 }}
 }
 
 // WithDiarizers adds the diarization service at hosts, enclaves that serve it.
