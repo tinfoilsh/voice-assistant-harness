@@ -103,7 +103,7 @@ func (c *caller) Diarize(ctx context.Context, state func(string, string)) voice.
 		return nil
 	}
 	ctx, stop := context.WithCancel(ctx)
-	d := &diarizer{caller: c, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
+	d := &diarizer{caller: c, connections: c.service.first(len(c.service.diarizers)), state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
 	go d.run(ctx)
 	return d
 }
