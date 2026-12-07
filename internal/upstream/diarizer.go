@@ -46,10 +46,13 @@ const (
 // The service gets the session's audio and no silence in its place: the model
 // tells speakers apart worse after audio that is quieter than the room.
 type diarizer struct {
-	service *Service
+	caller  *caller
 	state   func(string, string)
 	stop    context.CancelFunc
 	stopped chan struct{}
+	// connections counts the connections tried, and picks the enclave of the
+	// next one.
+	connections int
 
 	mu sync.Mutex
 	// queue holds what is yet to be sent, queued the bytes of audio in it;
@@ -96,11 +99,11 @@ type diarizationEvent struct {
 }
 
 func (c *caller) Diarize(ctx context.Context, state func(string, string)) voice.Diarizer {
-	if c.service.diarizer == "" {
+	if len(c.service.diarizers) == 0 {
 		return nil
 	}
 	ctx, stop := context.WithCancel(ctx)
-	d := &diarizer{service: c.service, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
+	d := &diarizer{caller: c, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
 	go d.run(ctx)
 	return d
 }
@@ -171,16 +174,28 @@ func (d *diarizer) run(ctx context.Context) {
 	}
 }
 
-// connect serves one connection and returns why it ended. The service gets
-// the audio and nothing of the caller.
+// connect serves one connection, to the enclave after the one of the last
+// connection, and returns why it ended. The credential goes to a verified
+// enclave only.
 func (d *diarizer) connect(ctx context.Context, ready func()) string {
+	enclaves := d.caller.service.diarizers
+	enclave := enclaves[d.connections%len(enclaves)]
+	d.connections++
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
-	conn, response, err := websocket.Dial(dialing, d.service.diarizer+diarizationPath, &websocket.DialOptions{
-		HTTPHeader: http.Header{modelHeader: {diarizationModel}},
-	})
+	client, err := enclave.verified(dialing)
+	if err != nil {
+		cancel()
+		return "the diarizer enclave could not be verified"
+	}
+	header := http.Header{modelHeader: {diarizationModel}}
+	if enclave.host != "" {
+		header.Set("Authorization", d.caller.credential())
+	}
+	conn, response, err := websocket.Dial(dialing, enclave.base+diarizationPath, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
 	cancel()
 	if err != nil {
 		if response != nil {
+			d.caller.answered(response)
 			return fmt.Sprintf("the diarizer refused the connection: HTTP %d", response.StatusCode)
 		}
 		return "the diarizer could not be reached"

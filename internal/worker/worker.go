@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,9 +66,9 @@ type clientEvent struct {
 }
 
 // Run confines the process, verifies the inference router and serves the
-// caller the front sends over the inherited link. diarizer, when not empty,
-// is the URL of a diarization service.
-func Run(ctx context.Context, router string, public []byte, diarizer string) error {
+// caller the front sends over the inherited link. diarizers, when not empty,
+// names the hosts of the enclaves that serve diarization, separated by commas.
+func Run(ctx context.Context, router string, public []byte, diarizers string) error {
 	if err := confine.Worker(); err != nil {
 		return fmt.Errorf("confine the worker: %w", err)
 	}
@@ -81,8 +82,8 @@ func Run(ctx context.Context, router string, public []byte, diarizer string) err
 	if err != nil {
 		return fmt.Errorf("verify the inference router: %w", err)
 	}
-	if diarizer != "" {
-		service.WithDiarizer(diarizer)
+	if diarizers != "" {
+		service.WithDiarizers(strings.Split(diarizers, ",")...)
 	}
 	if err := front.Send(link.Ready, nil); err != nil {
 		return err
