@@ -1,20 +1,82 @@
 # Voice Assistant Harness
 
-The voice harness is an enclave that runs a spoken conversation for any front end. A client sends the caller's speech and plays what comes back; the harness transcribes the speech, asks the language model, splits the reply into sentences, has them spoken, and keeps the conversation as the caller actually heard it. It reaches the three model services through Tinfoil's attested inference router with the caller's own credential.
+The voice harness is an enclave that runs a spoken conversation for any front end. A client streams its microphone and plays what comes back. The harness finds the caller's turns in the audio, transcribes them, decides whether and when to answer, asks the language model, has the reply spoken sentence by sentence, stops it when the caller interrupts, and keeps the conversation as the caller actually heard it. It reaches the model services through Tinfoil's attested inference router with the caller's own credential.
 
-The page, the microphone, speech detection and playback stay with the client; [client](client) holds a browser library for them and a demo page. What a caller says and hears is plaintext only in the client and in enclaves. The harness logs no speech, text or credential, writes nothing to disk, and holds a conversation in memory only until its session ends.
+The page, the microphone and playback stay with the client; [client](client) holds a browser library for them and a demo page. What a caller says and hears is plaintext only in the client and in enclaves. The harness logs no speech, text or credential, writes nothing to disk, and holds a conversation in memory only until its session ends.
 
 ## API
 
 A client opens the WebSocket at `/v1/voice/realtime` with the subprotocol `tinfoil-noise-v1` and runs a Noise handshake (`Noise_NK_25519_ChaChaPoly_BLAKE2s`, prologue `tinfoil realtime session v1`) against the X25519 key that the enclave's attestation endorses under the id `voice-session`. Every later message is binary and sealed in that channel: a flag byte (`0` more, `1` last) followed by a piece of one JSON event.
 
-The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and nothing else of the session.
+The events are named and shaped after [OpenAI's Realtime API](https://platform.openai.com/docs/api-reference/realtime) where the two do the same thing, so that a client written for one reads naturally for the other. It is not that API: [the differences](#differences-from-the-realtime-api) are listed below, and [internal/voice/protocol.go](internal/voice/protocol.go) defines every event and setting.
 
-[internal/voice/protocol.go](internal/voice/protocol.go) defines the events and the session settings. Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client decides when a turn ends (`turn.end`), reports how much of a reply it has played (`playback`), and runs the tools it declares (`tool.call`, `tool.result`).
+The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and nothing else of the session.
 
-With the `gate` setting on, the session answers only the spoken turns meant for the assistant. A decision model judges each turn while the reply is already being written; the reply is held until the verdict and dropped unseen when the turn was not for the assistant (`turn.passed`). Such a turn stays in the conversation as speech the assistant heard.
+Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client sends all of its microphone's audio, speech or not, as it is captured:
 
-With the `diarize` setting on, each spoken turn names who spoke in it, as "Speaker 1", "Speaker 2", in the order the voices were first heard: in `transcript.final` and at the start of the turn's line in the conversation. The session's audio goes to the diarization service of the small-models enclaves, whose hosts are listed in `VOICE_DIARIZER_ENCLAVES` (`-diarizers`, separated by commas). A worker verifies such an enclave against the config registry project `tinfoil-inference/small-models` before it connects, and sends the caller's credential on that verified connection only. The inference router does not relay this route yet, which is why the enclaves are named. Without the list the setting stays off.
+| Client event | |
+|---|---|
+| `session.update` | Changes the settings it names; a reply under way keeps the ones it started with |
+| `input_audio_buffer.append` | Audio of the microphone |
+| `input_audio_buffer.commit` | Ends the caller's turn, when `turn_detection` is `null` |
+| `input_audio_buffer.clear` | Drops the speech under way |
+| `conversation.item.create` | A typed turn, the output of a function call, or an item of an earlier conversation to go on from |
+| `conversation.item.delete` | Removes an item from the conversation |
+| `response.create` | Asks for a reply to the conversation so far |
+| `response.cancel` | Stops the reply under way |
+| `output_audio_buffer.started`, `.stopped`, `.cleared` | The client's player began a reply, played all of it, or stopped it where the harness asked (`audio_end_ms`: how much of it was played) |
+
+| Server event | |
+|---|---|
+| `session.created`, `session.updated` | The session's settings |
+| `input_audio_buffer.speech_started`, `.speech_stopped` | Someone is talking; `audio_start_ms` and `audio_end_ms` are places in the audio the client sent |
+| `input_audio_buffer.committed` | A turn ended |
+| `conversation.item.input_audio_transcription.delta`, `.completed`, `.failed` | The words of a turn as they are recognized, then all of them with the turn's `speakers`; an empty transcript means nothing was said |
+| `conversation.item.done`, `conversation.item.deleted` | An item joined or left the conversation |
+| `response.created` | A reply is on its way |
+| `response.output_audio_transcript.delta`, `response.output_audio.delta`, `response.output_audio.done` | The reply's words and audio |
+| `response.reasoning_text.delta` | The model's thinking, which is not spoken or kept |
+| `response.function_call_arguments.done` | The model calls one of the client's functions; the client answers with a `function_call_output` item and the reply goes on |
+| `response.done` | The reply ended; its `output` holds the items as the caller heard them |
+| `response.skipped` | A turn gets no reply, and why |
+| `output_audio_buffer.clear` | Stop playing the reply now and answer `output_audio_buffer.cleared` |
+| `service.status` | The recognizer or the diarizer is connecting, ready or failing |
+| `error` | An event was refused or a service failed; the code `session_ended` comes last |
+
+### Settings
+
+| Setting | Default | |
+|---|---|---|
+| `instructions` | a short spoken-assistant prompt | The system prompt |
+| `model` | `deepseek-v4-1-flash` | The language model |
+| `reasoning.effort` | `none` | How much the model thinks before it answers |
+| `tools` | none | Functions the model may call: `{type: "function", name, description, parameters}`. The client runs them |
+| `audio.input.transcription.model` | `voxtral-mini-4b-realtime` | The recognizer |
+| `audio.input.turn_detection` | `{type: "semantic_vad", eagerness: "auto"}` | How a turn's end is found, see below |
+| `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
+| `assistant_name` | `Kevin` | What people call the assistant |
+| `multiple_speakers` | `false` | Tell the people who speak apart by voice: each turn names its speakers as numbers, in the order they were first heard, and the model reads "Speaker 1", "Speaker 2" |
+| `respond` | `always` | Which spoken turns are answered: `always`, `when_addressed` (only turns meant for the assistant, for several people in a room), or `on_request` (only on `response.create`) |
+| `interruptions` | `any_speech` | What speech does to a reply that is being played: `any_speech` stops it, `intentional` stops it only when the words are meant to stop or redirect it, `off` ignores the microphone until the reply ends (for speakers without echo cancellation) |
+
+A setting the harness does not have is refused with `invalid_settings`.
+
+**Turn detection.** The harness runs a speech detector over the audio. With `semantic_vad`, a turn ends after a short silence (640 ms; 480 ms with `eagerness: "high"`, 960 ms with `"low"`), and a decision model then reads its words: a turn that does not sound finished is given until 1.5 s of silence (1 s, 2.5 s) to go on before it is answered. The reply is already being written meanwhile, so the wait for the verdict costs nothing when the turn was finished. With `server_vad` silence alone decides (`threshold`, `prefix_padding_ms`, `silence_duration_ms`). With `null` the client ends each turn.
+
+**Answering.** With `respond: "when_addressed"` the decision model also judges whether a spoken turn is meant for the assistant: it is named, the turn follows up on its answer, or the request is one for an assistant. A turn that is not gets `response.skipped` and stays in the conversation as speech the assistant heard. Typed turns are always answered.
+
+**Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `intentional` the decision model reads the caller's words as the recognizer hears them, about a second behind the voice: a word of agreement or a remark to someone else leaves the reply playing and is kept in the conversation (`response.skipped` with `not_an_interruption`), and speech without a verdict stops the reply after 1.5 s.
+
+**Speakers.** With `multiple_speakers` the session's audio also goes to the diarization service of the small-models enclaves, whose hosts are listed in `VOICE_DIARIZER_ENCLAVES` (`-diarizers`, separated by commas). A worker verifies such an enclave against the config registry project `tinfoil-inference/small-models` before it connects, and sends the caller's credential on that verified connection only. Without the list the setting stays off: a session that opens with it gets an `error` and goes on without, and a later `session.update` that asks for it is refused.
+
+### Differences from the Realtime API
+
+- The transport is a Noise channel to an attested key, not TLS to a provider, and the credential travels inside it.
+- Replies are audio with a transcript; there are no text-only replies, no images, and no `response.create` overrides.
+- `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
+- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
+- Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
+- Items have one content part. `conversation.item.create` takes user and assistant messages and function calls with their outputs, and adds them at the end.
 
 ## Isolation
 
