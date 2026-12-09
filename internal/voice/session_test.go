@@ -388,6 +388,14 @@ func TestSessionOpensWithItsSettings(t *testing.T) {
 	}
 }
 
+func TestSessionIsAnnouncedBeforeItsServicesReport(t *testing.T) {
+	c := newClient(t, &stubUpstream{}, `{"multiple_speakers":true}`)
+	c.next(ServerServiceStatus, 2)
+	if types := c.types(); !slices.Equal(types[:3], []string{ServerSessionCreated, ServerServiceStatus, ServerServiceStatus}) {
+		t.Fatalf("the session opened with %v", types)
+	}
+}
+
 func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "It is sunny today. Bring a hat."}}}
 	c := newClient(t, up, "")
