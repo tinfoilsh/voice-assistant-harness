@@ -5,7 +5,7 @@ const VOICES: Record<string, string[]> = {
   "voxtral-tts": ["neutral_female", "neutral_male", "casual_female", "casual_male", "cheerful_female"],
 };
 const THINKING = ["none", "low", "high", "xhigh", "max"];
-/** Chat models of the inference router; the field takes any other name too. */
+/** Chat models of the inference router; the last choice of the list asks for any other name. */
 const MODELS = ["deepseek-v4-1-flash", "glm-5-3", "kimi-k3-1-pro", "gemma4-31b", "gpt-oss-120b", "llama3-3-70b", "inkling-2-small"];
 /** The least thinking of the models that cannot switch it off. */
 const LEAST_THINKING: Record<string, string> = { "gpt-oss-120b": "low" };
@@ -165,7 +165,10 @@ function turnDetection(choice: string): TurnDetection | null {
 
 function showSettings(session: Session) {
   const { input, output } = session.audio;
-  $<HTMLInputElement>("inp-model").value = session.model;
+  const models = $<HTMLSelectElement>("sel-model");
+  const listed = MODELS.includes(session.model) ? MODELS : [...MODELS, session.model];
+  models.replaceChildren(...listed.map((model) => new Option(model, model)), new Option("other…", ""));
+  models.value = session.model;
   $<HTMLSelectElement>("sel-output").value = session.output_modalities[0];
   $<HTMLSelectElement>("sel-tts").value = output.model;
   const voices = $<HTMLSelectElement>("sel-voice");
@@ -583,7 +586,6 @@ function choose(update: SessionUpdate) {
 }
 const picked = (event: Event) => (event.target as HTMLInputElement | HTMLSelectElement).value;
 
-$("models").replaceChildren(...MODELS.map((model) => new Option(model, model)));
 $<HTMLSelectElement>("sel-tts").replaceChildren(...Object.keys(VOICES).map((model) => new Option(model, model)));
 $<HTMLSelectElement>("sel-think").replaceChildren(...THINKING.map((effort) => new Option(effort === "none" ? "off" : effort, effort)));
 $("btn-mic").onclick = toggleMicrophone;
@@ -601,11 +603,16 @@ $("btn-reset").onclick = async () => {
   await previous?.close();
   await connect();
 };
-$<HTMLInputElement>("inp-model").onchange = (event) => {
-  const model = picked(event).trim();
+$<HTMLSelectElement>("sel-model").onchange = (event) => {
   const session = assistant?.session;
+  if (!session) return;
+  const model = picked(event) || window.prompt("Name of a chat model of the inference router")?.trim();
+  if (!model) {
+    showSettings(session);
+    return;
+  }
   // Thinking follows the model's least unless it was set higher by hand.
-  const least = session?.reasoning.effort === leastThinking(session?.model ?? "");
+  const least = session.reasoning.effort === leastThinking(session.model);
   choose(least ? { model, reasoning: { effort: leastThinking(model) } } : { model });
 };
 $<HTMLSelectElement>("sel-output").onchange = (event) => choose({ output_modalities: [picked(event)] as Session["output_modalities"] });

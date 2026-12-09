@@ -34,8 +34,7 @@
     <div id="speakers" class="controls small" hidden></div>
     <div class="controls small">
       <label title="The language model that answers (model): any chat model of the inference router. Applies from the next reply.">Model
-        <input type="text" id="inp-model" list="models" size="18" maxlength="64">
-        <datalist id="models"></datalist>
+        <select id="sel-model"></select>
       </label>
       <label title="What a reply is made of (output_modalities): speech with its words, or text with no audio. Applies from the next reply.">Replies
         <select id="sel-output">
