@@ -20,8 +20,6 @@ const (
 	speakerInstructions = "The people near you are told apart by their voices. A line of a user message starts with who " +
 		"said it, such as \"Speaker 1:\", numbered in the order they first spoke. A number can be wrong, and a line " +
 		"without one could not be attributed. Never read these labels aloud."
-
-	noDiarizer = "this service has no diarizer"
 )
 
 // heardSpeakers returns who spoke in a turn, the one who spoke most first,

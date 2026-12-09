@@ -104,17 +104,12 @@ func (s *Session) Start(initial []byte) error {
 	if err != nil {
 		return err
 	}
-	asked := settings.MultipleSpeakers
-	if asked {
+	if settings.MultipleSpeakers {
 		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
-		settings.MultipleSpeakers = s.diarizer != nil
 	}
 	s.settings = settings
 	s.listen(settings.Audio.Input.TurnDetection)
 	s.emit(ServerEvent{Type: ServerSessionCreated, Session: &settings})
-	if asked && !settings.MultipleSpeakers {
-		s.fail(CodeDiarization, noDiarizer, "")
-	}
 	s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	return nil
 }
@@ -205,9 +200,7 @@ func (s *Session) update(event ClientEvent) {
 	var diarizer, closing Diarizer
 	if err == nil && settings.MultipleSpeakers != s.settings.MultipleSpeakers {
 		if closing = s.diarizer; settings.MultipleSpeakers {
-			if diarizer = s.up.Diarize(s.ctx, s.diarizerState); diarizer == nil {
-				err = errNoDiarizer
-			}
+			diarizer = s.up.Diarize(s.ctx, s.diarizerState)
 		}
 	}
 	if err != nil {

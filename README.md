@@ -67,7 +67,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 **Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `intentional` the decision model reads the caller's words as the recognizer hears them, about a second behind the voice: a word of agreement or a remark to someone else leaves the reply playing and is kept in the conversation (`response.skipped` with `not_an_interruption`), so a reply stops a second or more after the interruption began. Speech that gets no verdict stops the reply after 3 s.
 
-**Speakers.** With `multiple_speakers` the session's audio also goes to the diarization service of the small-models enclaves, whose hosts are listed in `VOICE_DIARIZER_ENCLAVES` (`-diarizers`, separated by commas). A worker verifies such an enclave against the config registry project `tinfoil-inference/small-models` before it connects, and sends the caller's credential on that verified connection only. Without the list the setting stays off: a session that opens with it gets an `error` and goes on without, and a later `session.update` that asks for it is refused.
+**Speakers.** With `multiple_speakers` the session's audio also goes to the router's diarization service, with the caller's credential like every other request.
 
 ### Differences from the Realtime API
 

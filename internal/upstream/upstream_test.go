@@ -404,14 +404,27 @@ type listener struct {
 	received []int16
 	// dropFirst closes the first connection when its first audio arrives.
 	dropFirst bool
+	// refuseFirst turns the first connection down.
+	refuseFirst bool
 	// quietUntil keeps the answers back until this many samples arrived, as a
 	// service does that is slower than the audio.
 	quietUntil int
 }
 
 func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != diarizationPath || r.Header.Get(modelHeader) != diarizationModel {
+	if r.URL.Path != diarizationPath || r.URL.Query().Get("model") != diarizationModel {
 		http.NotFound(w, r)
+		return
+	}
+	l.mu.Lock()
+	l.connections++
+	l.credentials = append(l.credentials, r.Header.Get("Authorization"))
+	l.received = nil
+	drop := l.dropFirst && l.connections == 1
+	refuse := l.refuseFirst && l.connections == 1
+	l.mu.Unlock()
+	if refuse {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)
@@ -419,12 +432,6 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	l.mu.Lock()
-	l.connections++
-	l.credentials = append(l.credentials, r.Header.Get("Authorization"))
-	l.received = nil
-	drop := l.dropFirst && l.connections == 1
-	l.mu.Unlock()
 	ctx := r.Context()
 	ready, _ := json.Marshal(map[string]any{"type": eventReady, "latency": float64(listenerLatency) / voice.InputSampleRate,
 		"step": float64(listenerStep) / voice.InputSampleRate})
@@ -490,8 +497,7 @@ func listening(t *testing.T, service *listener) voice.Upstream {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.serve))
 	t.Cleanup(server.Close)
-	router := Unverified("http://router.invalid", http.DefaultClient).WithUnverifiedDiarizer(server.URL + "/")
-	return router.For(func() string { return testCredential }, func() {})
+	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {})
 }
 
 // voiced is PCM in which a speaker talks for some hundredths of a second.
@@ -559,8 +565,8 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	if voices := heard(t, diarizer.Commit()); !spoke(voices, 25, 50) {
 		t.Fatalf("second stretch %+v", voices)
 	}
-	if len(service.credentials) != 1 || service.credentials[0] != "" {
-		t.Fatalf("the diarization service received the caller's credential: %q", service.credentials)
+	if len(service.credentials) != 1 || service.credentials[0] != testCredential {
+		t.Fatalf("the diarization service received the credentials %q", service.credentials)
 	}
 }
 
@@ -650,31 +656,16 @@ func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
 	}
 }
 
-func TestDiarizerMovesToTheNextServiceWhenOneRefuses(t *testing.T) {
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(refusing.Close)
-	service := &listener{}
-	serving := httptest.NewServer(http.HandlerFunc(service.serve))
-	t.Cleanup(serving.Close)
-	up := Unverified("http://router.invalid", http.DefaultClient).WithUnverifiedDiarizer(refusing.URL).WithUnverifiedDiarizer(serving.URL).
-		For(func() string { return testCredential }, func() {})
+func TestDiarizerTriesAgainWhenTheRouterRefuses(t *testing.T) {
+	service := &listener{refuseFirst: true}
 	seen := newStates()
-	diarizer := up.Diarize(context.Background(), seen.report)
+	diarizer := listening(t, service).Diarize(context.Background(), seen.report)
 	defer diarizer.Close()
 
 	seen.await(t, StateError)
 	seen.await(t, StateReady)
 	diarizer.Append(append(voiced(1, 60), quiet...))
 	if voices := heard(t, diarizer.Commit()); !spoke(voices, 60) {
-		t.Fatalf("on the second service: %+v", voices)
-	}
-}
-
-func TestDiarizeWithoutAServiceReturnsNone(t *testing.T) {
-	up := Unverified("http://router.invalid", http.DefaultClient).For(func() string { return testCredential }, func() {})
-	if diarizer := up.Diarize(context.Background(), func(string, string) {}); diarizer != nil {
-		t.Fatalf("a router without a diarization service returned %T", diarizer)
+		t.Fatalf("on the second connection: %+v", voices)
 	}
 }

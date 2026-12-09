@@ -39,7 +39,7 @@ type stubUpstream struct {
 	// receives.
 	speechGate chan struct{}
 	// voices is the diarizer's answer for each stretch, in order; a stretch
-	// beyond them gets none. Without it the service has no diarizer.
+	// beyond them gets none.
 	voices      []Voices
 	diarizer    *stubDiarizer
 	transcriber *stubTranscriber
@@ -52,9 +52,6 @@ type stubDiarizer struct {
 }
 
 func (u *stubUpstream) Diarize(_ context.Context, state func(string, string)) Diarizer {
-	if u.voices == nil {
-		return nil
-	}
 	state("ready", "")
 	u.diarizer = &stubDiarizer{up: u}
 	return u.diarizer
@@ -930,26 +927,6 @@ func TestATurnWaitsOnlyBrieflyForItsSpeakers(t *testing.T) {
 			t.Fatalf("history %q", got)
 		}
 	})
-}
-
-func TestSeveralSpeakersNeedADiarizer(t *testing.T) {
-	up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}}
-	c := newClient(t, up, manySpeakers)
-	if created := c.next(ServerSessionCreated, 1); created.Session.MultipleSpeakers {
-		t.Fatalf("a session without a diarizer opened with %+v", created.Session)
-	}
-	if failed := c.next(ServerError, 1).Error; failed.Code != CodeDiarization || failed.Type != ErrorServer || failed.Message != noDiarizer {
-		t.Fatalf("error %+v", failed)
-	}
-	c.update(manySpeakers)
-	if failed := c.next(ServerError, 2).Error; failed.Code != CodeInvalidSettings || failed.Message != noDiarizer || c.count(ServerSessionUpdated) != 0 {
-		t.Fatalf("error %+v, events %v", failed, c.types())
-	}
-	c.say(up, "Hello there.")
-	c.playAll(1)
-	if got := c.history(); !slices.Equal(got, []string{"user:Hello there.", "assistant:Hello."}) {
-		t.Fatalf("history %q", got)
-	}
 }
 
 func TestTheDecisionModelReadsLinesWithoutTheirSpeakers(t *testing.T) {

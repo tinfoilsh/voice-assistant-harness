@@ -143,7 +143,6 @@ const (
 	CodeInvalidEvent    = "invalid_event"
 	CodeInvalidSettings = "invalid_settings"
 	CodeTranscription   = "transcription_failed"
-	CodeDiarization     = "diarization_failed"
 	CodeResponse        = "response_failed"
 	// CodeSessionEnded comes last: the session is over.
 	CodeSessionEnded = "session_ended"
