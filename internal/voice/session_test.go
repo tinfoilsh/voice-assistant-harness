@@ -86,6 +86,9 @@ type stubTranscriber struct {
 	up       *stubUpstream
 	partial  func(string)
 	appended int
+	// commits holds the audio each commit covered, in bytes.
+	commits   []int
+	committed int
 }
 
 func (u *stubUpstream) Transcribe(_ context.Context, _ string, partial func(string), state func(string, string)) Transcriber {
@@ -102,6 +105,8 @@ func (t *stubTranscriber) Append(pcm []byte) {
 
 func (t *stubTranscriber) Commit() <-chan Transcript {
 	t.up.mu.Lock()
+	t.commits = append(t.commits, t.appended-t.committed)
+	t.committed = t.appended
 	text := ""
 	if len(t.up.transcripts) > 0 {
 		text, t.up.transcripts = t.up.transcripts[0], t.up.transcripts[1:]
@@ -608,6 +613,24 @@ func TestTypedTurnAndEarlierConversation(t *testing.T) {
 	c.send(ClientItemDelete, ClientEvent{ItemID: first})
 	if gone := c.next(ServerItemDeleted, 1); gone.ItemID != first || len(c.items()) != 3 {
 		t.Fatalf("deleted %+v, left %+v", gone, c.items())
+	}
+}
+
+func TestWithoutTurnDetectionClearDropsWhatWasSaid(t *testing.T) {
+	const dropped, kept = 3200, 1600
+	up := &stubUpstream{transcripts: []string{"Something private", "What time is it"}, turns: []stubTurn{{text: "Noon."}}}
+	c := newClient(t, up, `{"audio":{"input":{"turn_detection":null}}}`)
+	c.send(ClientAudioAppend, ClientEvent{Audio: make([]byte, dropped)})
+	c.send(ClientAudioClear, ClientEvent{})
+	c.send(ClientAudioAppend, ClientEvent{Audio: make([]byte, kept)})
+	c.send(ClientAudioCommit, ClientEvent{})
+	c.playAll(1)
+	if got := c.history(); !slices.Equal(got, []string{"user:What time is it", "assistant:Noon."}) {
+		t.Fatalf("history %q", got)
+	}
+	// The recognizer is emptied of the dropped audio before the turn's own.
+	if commits := up.transcriber.commits; !slices.Equal(commits, []int{dropped, kept}) {
+		t.Fatalf("the recognizer transcribed %v bytes", commits)
 	}
 }
 
