@@ -46,6 +46,14 @@ type stubUpstream struct {
 	voices      []Voices
 	diarizer    *stubDiarizer
 	transcriber *stubTranscriber
+	// warmed counts the times the connection was got ready.
+	warmed int
+}
+
+func (u *stubUpstream) Warm(context.Context) {
+	u.mu.Lock()
+	u.warmed++
+	u.mu.Unlock()
 }
 
 type stubDiarizer struct {

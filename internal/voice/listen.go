@@ -254,6 +254,8 @@ func (s *Session) speechStarted(at int, judge bool, over *reply) {
 	item := t.item
 	s.mu.Unlock()
 	s.emit(ServerEvent{Type: ServerSpeechStarted, ItemID: item, AudioStartMS: milliseconds(at)})
+	// The turn's requests come when the speech ends, well after this.
+	s.tasks.Go(func() { s.up.Warm(s.ctx) })
 }
 
 func (s *Session) speechStopped(at int) {

@@ -53,6 +53,10 @@ func TestSpeechInTheAudioBecomesTurns(t *testing.T) {
 		time.Sleep(2 * time.Second)
 
 		first, second := c.next(ServerSpeechStarted, 1), c.next(ServerSpeechStarted, 2)
+		// The connection to the services is got ready while the caller talks.
+		if up.warmed != 2 {
+			t.Fatalf("the connection was got ready %d times for two stretches of speech", up.warmed)
+		}
 		// A turn's audio starts with what came just before its speech.
 		if !near(first.AudioStartMS, 0) || !near(second.AudioStartMS, secondSpeechAt-int(prefixPadding.Milliseconds())) || first.ItemID == second.ItemID {
 			t.Fatalf("speech started at %d ms in %q and at %d ms in %q", *first.AudioStartMS, first.ItemID, *second.AudioStartMS, second.ItemID)
