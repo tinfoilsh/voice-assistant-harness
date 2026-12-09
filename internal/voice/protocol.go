@@ -64,10 +64,13 @@ const (
 	ServerResponseDone    = "response.done"
 	ServerError           = "error"
 	// Events the Realtime API does not have. A turn that gets no reply is
-	// skipped; clear asks the client's player to stop; a service's status is
-	// the state of its connection.
+	// skipped; clear asks the client's player to stop; duck asks it to play
+	// a reply lower while the words said over it are awaited, and restore to
+	// bring it back; a service's status is the state of its connection.
 	ServerResponseSkipped = "response.skipped"
 	ServerOutputClear     = "output_audio_buffer.clear"
+	ServerOutputDuck      = "output_audio_buffer.duck"
+	ServerOutputRestore   = "output_audio_buffer.restore"
 	ServerServiceStatus   = "service.status"
 )
 
@@ -78,8 +81,9 @@ const (
 	RespondOnRequest     = "on_request"
 )
 
-// What speech does to a reply that is being played.
+// What stops a reply that is being played.
 const (
+	InterruptionsAnySound    = "any_sound"
 	InterruptionsAnySpeech   = "any_speech"
 	InterruptionsIntentional = "intentional"
 	InterruptionsOff         = "off"
@@ -198,9 +202,10 @@ type Settings struct {
 	// Respond is when a spoken turn is answered: always, only when it is
 	// meant for the assistant, or only on a response.create.
 	Respond string `json:"respond"`
-	// Interruptions is what speech does to a reply that is being played: any
-	// speech stops it, only speech meant to stop or redirect it does, or
-	// the microphone is ignored until the reply ends.
+	// Interruptions is what stops a reply that is being played: any sound
+	// the detector takes for a voice, any words, only words meant for the
+	// assistant, or nothing, the microphone being ignored until the reply
+	// ends.
 	Interruptions string `json:"interruptions"`
 }
 

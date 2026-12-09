@@ -122,10 +122,10 @@ func talking(t *testing.T, up *stubUpstream, settings string) (*client, string) 
 	return c, response
 }
 
-func TestSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
+func TestWithAnySoundSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := &stubUpstream{transcripts: []string{"I would like to know"}, turns: []stubTurn{{text: "Know what?"}}}
-		c, response := talking(t, up, "")
+		c, response := talking(t, up, `{"interruptions":"any_sound"}`)
 		// The speech starts at 320 ms: a quarter of a second of it is not
 		// enough, an echo is often that long.
 		c.stream(clip(t, 0, 544))
@@ -147,6 +147,66 @@ func TestSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
 		want := []string{"user:Tell me a story", "assistant:Once upon a time...", "user:I would like to know", "assistant:Know what?"}
 		if got := c.history(); !slices.Equal(got, want) {
 			t.Fatalf("history %q", got)
+		}
+		if c.count(ServerOutputDuck) != 0 {
+			t.Fatalf("the reply was played lower first: %v", c.types())
+		}
+	})
+}
+
+func TestAWordStopsAReplyThatIsBeingPlayed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would like to know"}, turns: []stubTurn{{text: "Know what?"}}}
+		c, response := talking(t, up, "")
+		// The speech starts at 320 ms: a quarter of a second of it does
+		// nothing, and more lowers the reply until a word comes.
+		c.stream(clip(t, 0, 544))
+		synctest.Wait()
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputDuck) != 0 {
+			t.Fatalf("after 224 ms of speech: %v", c.types())
+		}
+		c.stream(clip(t, 544, 1200))
+		if duck := c.next(ServerOutputDuck, 1); duck.ResponseID != response {
+			t.Fatalf("duck %+v", duck)
+		}
+		synctest.Wait()
+		if c.count(ServerOutputClear) != 0 {
+			t.Fatalf("speech stopped the reply before any word: %v", c.types())
+		}
+		up.transcriber.partial(" I")
+		c.wait(ServerOutputClear, 1, response)
+		played := 100
+		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected {
+			t.Fatalf("reply %+v", done)
+		}
+		c.stream(clip(t, 1200, firstSpeechEnd))
+		c.playAll(2)
+		asked := slices.ContainsFunc(up.judged(), func(request DecisionRequest) bool {
+			return request.Questions[0].Name == questionInterruption
+		})
+		if c.count(ServerOutputRestore) != 0 || asked {
+			t.Fatalf("the reply was restored, or its words judged (%v): %v", asked, c.types())
+		}
+	})
+}
+
+func TestASoundWithoutWordsOnlyLowersTheReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{""}}
+		c, response := talking(t, up, "")
+		c.stream(clip(t, 0, firstSpeechEnd))
+		c.next(ServerOutputDuck, 1)
+		time.Sleep(2 * time.Second)
+		if restore := c.next(ServerOutputRestore, 1); restore.ResponseID != response {
+			t.Fatalf("restore %+v", restore)
+		}
+		if c.count(ServerOutputClear) != 0 || c.count(ServerResponseCreated) != 1 {
+			t.Fatalf("a sound without words stopped the reply, or was answered: %v", c.types())
+		}
+		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCompleted {
+			t.Fatalf("reply %+v", done)
 		}
 	})
 }
@@ -219,6 +279,9 @@ func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
 		if c.count(ServerOutputClear) != 0 || c.count(ServerResponseCreated) != 1 {
 			t.Fatalf("the reply was stopped, or the words answered: %v", c.types())
 		}
+		if c.count(ServerOutputDuck) != 1 || c.next(ServerOutputRestore, 1).ResponseID != response {
+			t.Fatalf("the reply was not lowered and restored once: %v", c.types())
+		}
 		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
 		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCompleted {
 			t.Fatalf("reply %+v", done)
@@ -252,6 +315,9 @@ func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
 		c.playAll(2)
 		if c.count(ServerResponseSkipped) != 0 {
 			t.Fatalf("the interruption was not answered: %v", c.types())
+		}
+		if c.count(ServerOutputDuck) != 1 || c.count(ServerOutputRestore) != 0 {
+			t.Fatalf("the reply was not lowered once and then stopped: %v", c.types())
 		}
 	})
 }

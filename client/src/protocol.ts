@@ -65,11 +65,12 @@ export interface Session {
    */
   respond: "always" | "when_addressed" | "on_request";
   /**
-   * What speech does to a reply that is being played: any speech stops it,
-   * only speech meant to stop or redirect it does, or the microphone is
-   * ignored until the reply ends (for speakers without echo cancellation).
+   * What stops a reply that is being played: any sound the detector takes
+   * for a voice, any words, only words meant for the assistant, or nothing,
+   * the microphone being ignored until the reply ends (for speakers without
+   * echo cancellation). While words are awaited the reply is played lower.
    */
-  interruptions: "any_speech" | "intentional" | "off";
+  interruptions: "any_sound" | "any_speech" | "intentional" | "off";
 }
 
 type DeepPartial<T> = T extends (infer _)[] ? T : T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
@@ -202,4 +203,7 @@ export type ServerEvent =
   | { type: "response.skipped"; item_id: string; reason: "not_addressed" | "turn_continued" | "not_an_interruption"; judgment?: Judgment }
   /** Stop playing the reply now, and answer with `output_audio_buffer.cleared`. */
   | { type: "output_audio_buffer.clear"; response_id: string }
+  /** Play the reply lower while the words said over it are awaited, then at its own volume again. */
+  | { type: "output_audio_buffer.duck"; response_id: string }
+  | { type: "output_audio_buffer.restore"; response_id: string }
   | { type: "service.status"; service: "transcription" | "diarization"; state: "connecting" | "ready" | "error"; message?: string };

@@ -203,7 +203,7 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 		among []string
 	}{
 		{"respond", u.Respond, &c.Respond, []string{RespondAlways, RespondWhenAddressed, RespondOnRequest}},
-		{"interruptions", u.Interruptions, &c.Interruptions, []string{InterruptionsAnySpeech, InterruptionsIntentional, InterruptionsOff}},
+		{"interruptions", u.Interruptions, &c.Interruptions, []string{InterruptionsAnySound, InterruptionsAnySpeech, InterruptionsIntentional, InterruptionsOff}},
 	} {
 		if choice.value == nil {
 			continue

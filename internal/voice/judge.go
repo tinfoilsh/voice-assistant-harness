@@ -237,8 +237,9 @@ func (s *Session) aside(t *turn, said string) *Judgment {
 	s.mu.Lock()
 	over := t.over
 	playing := over != nil && over.status == statusRunning && !over.asked
+	judged := s.settings.Interruptions == InterruptionsIntentional
 	s.mu.Unlock()
-	if !playing {
+	if !playing || !judged {
 		return nil
 	}
 	if judgment := s.interruption(over, said); !judgment.interrupts() {

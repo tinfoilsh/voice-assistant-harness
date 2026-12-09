@@ -40,6 +40,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `response.done` | The reply ended; its `output` holds the items as the caller heard them |
 | `response.skipped` | A turn gets no reply, and why |
 | `output_audio_buffer.clear` | Stop playing the reply now and answer `output_audio_buffer.cleared` |
+| `output_audio_buffer.duck`, `.restore` | Play the reply lower while the words said over it are awaited, then at its own volume again |
 | `service.status` | The recognizer or the diarizer is connecting, ready or failing |
 | `error` | An event was refused or a service failed; the code `session_ended` comes last |
 
@@ -57,7 +58,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `assistant_name` | `Kevin` | What people call the assistant |
 | `multiple_speakers` | `false` | Tell the people who speak apart by voice: each turn names its speakers as numbers, in the order they were first heard, and the model reads "Speaker 1", "Speaker 2" |
 | `respond` | `always` | Which spoken turns are answered: `always`, `when_addressed` (only turns meant for the assistant, for several people in a room), or `on_request` (only on `response.create`) |
-| `interruptions` | `any_speech` | What speech does to a reply that is being played: `any_speech` stops it, `intentional` stops it only when the words are meant to stop or redirect it, `off` ignores the microphone until the reply ends (for speakers without echo cancellation) |
+| `interruptions` | `any_speech` | What stops a reply that is being played: `any_sound` is any sound the detector takes for a voice, `any_speech` any recognized word, `intentional` only words meant for the assistant, and `off` nothing, the microphone being ignored until the reply ends (for speakers without echo cancellation) |
 
 A setting the harness does not have is refused with `invalid_settings`.
 
@@ -65,7 +66,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 **Answering.** With `respond: "when_addressed"` the decision model also judges whether a spoken turn is meant for the assistant: it is named, the turn follows up on its answer, or the request is one for an assistant. A turn that is not gets `response.skipped` and stays in the conversation as speech the assistant heard. Typed turns are always answered.
 
-**Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `intentional` the decision model reads the caller's words as the recognizer hears them, about a second behind the voice: a word of agreement or a remark to someone else leaves the reply playing and is kept in the conversation (`response.skipped` with `not_an_interruption`), so a reply stops a second or more after the interruption began. Speech that gets no verdict stops the reply after 3 s.
+**Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `any_sound` it stops after 280 ms of what the detector takes for a voice, a cough or a noise included. Otherwise the words decide, and they come from the recognizer about a second behind the voice: the harness asks the client to play the reply lower (`output_audio_buffer.duck`) until then. With `any_speech` the first recognized word stops the reply, and a sound without words brings it back (`output_audio_buffer.restore`). With `intentional` the decision model reads the words as they come: a word of agreement or a remark to someone else brings the reply back and is kept in the conversation (`response.skipped` with `not_an_interruption`). Speech that gets no word within 3 s stops the reply.
 
 **Speakers.** With `multiple_speakers` the session's audio also goes to the router's diarization service, with the caller's credential like every other request.
 
@@ -74,7 +75,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 - The transport is a Noise channel to an attested key, not TLS to a provider, and the credential travels inside it.
 - Replies are audio with a transcript; there are no text-only replies, no images, and no `response.create` overrides.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
-- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
+- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
 - Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
 - Items have one content part. `conversation.item.create` takes user and assistant messages and function calls with their outputs, and adds them at the end.
 

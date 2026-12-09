@@ -9,12 +9,12 @@ import (
 )
 
 const (
-	// bargeInSpeech is the speech needed to stop a reply that is being
+	// bargeInSpeech is the speech that counts against a reply that is being
 	// played; an echo of the reply is often shorter.
 	bargeInSpeech = 280 * time.Millisecond
-	// unjudgedSpeech is the speech that stops a reply when only speech meant
-	// to interrupt may, and no verdict on its words has come. The recognizer
-	// gives a word about a second after it was said.
+	// unjudgedSpeech is the speech that stops a reply when words are to
+	// decide and none has come. The recognizer gives a word about a second
+	// after it was said.
 	unjudgedSpeech = 3 * time.Second
 	// A client that stops sending audio is heard as silence from idleAfter
 	// on, so that the turn under way ends.
@@ -169,7 +169,7 @@ func (s *Session) heard(probability float32, window []byte) {
 	for _, event := range events {
 		switch event {
 		case speechConfirmed:
-			s.speechStarted(hear.segmentAt, audible && interruptions == InterruptionsIntentional, r)
+			s.speechStarted(hear.segmentAt, audible && (interruptions == InterruptionsAnySpeech || interruptions == InterruptionsIntentional), r)
 		case segmentKept:
 			hear.sending = false
 			s.speechStopped(hear.spoken)
@@ -185,17 +185,17 @@ func (s *Session) heard(probability float32, window []byte) {
 		return
 	}
 	// Speech stops a reply that is not heard yet at once.
-	needed := time.Duration(0)
-	if audible {
-		needed = bargeInSpeech
-		if interruptions == InterruptionsIntentional {
-			if s.judged() {
-				return
-			}
-			needed = unjudgedSpeech
-		}
+	voiced := hear.points.voicedFor()
+	if !audible || interruptions == InterruptionsAnySound && voiced >= bargeInSpeech {
+		s.askInterrupt(r, ReasonTurnDetected)
+		return
 	}
-	if hear.points.voicedFor() >= needed {
+	if interruptions == InterruptionsAnySound || voiced < bargeInSpeech {
+		return
+	}
+	// Words decide: the reply is played lower until they come.
+	s.duck(r)
+	if voiced >= unjudgedSpeech && !s.judged() {
 		s.askInterrupt(r, ReasonTurnDetected)
 	}
 }
@@ -221,8 +221,13 @@ func (s *Session) dropSpeech() {
 		s.endSegment(false)
 	}
 	s.mu.Lock()
+	var over *reply
+	if s.turn != nil {
+		over = s.turn.over
+	}
 	s.turn = nil
 	s.mu.Unlock()
+	s.restore(over)
 	hear.points.reset()
 	hear.detector.Reset()
 	hear.fill = 0
@@ -257,6 +262,33 @@ func (s *Session) speechStopped(at int) {
 	s.mu.Unlock()
 	if t != nil {
 		s.emit(ServerEvent{Type: ServerSpeechStopped, ItemID: t.item, AudioEndMS: milliseconds(at)})
+	}
+}
+
+// duck has the client play a reply lower while the words said over it are
+// awaited.
+func (s *Session) duck(r *reply) {
+	s.mu.Lock()
+	lower := !r.ducked && !r.asked && r.status == statusRunning
+	r.ducked = r.ducked || lower
+	s.mu.Unlock()
+	if lower {
+		s.emit(ServerEvent{Type: ServerOutputDuck, ResponseID: r.id})
+	}
+}
+
+// restore brings a reply back to its volume once what was said over it
+// turned out not to stop it. r may be nil.
+func (s *Session) restore(r *reply) {
+	if r == nil {
+		return
+	}
+	s.mu.Lock()
+	raise := r.ducked && !r.asked && r.status == statusRunning
+	r.ducked = r.ducked && !raise
+	s.mu.Unlock()
+	if raise {
+		s.emit(ServerEvent{Type: ServerOutputRestore, ResponseID: r.id})
 	}
 }
 

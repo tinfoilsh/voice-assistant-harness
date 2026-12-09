@@ -269,6 +269,12 @@ export class VoiceAssistant {
         );
         break;
       }
+      case "output_audio_buffer.duck":
+      case "output_audio_buffer.restore": {
+        const reply = this.current(event.response_id);
+        if (reply?.playing !== undefined) this.player?.duck(reply.playing, event.type === "output_audio_buffer.duck");
+        break;
+      }
       case "response.function_call_arguments.done":
         void this.runTool(event.call_id, event.name, event.arguments);
         break;
