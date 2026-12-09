@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -17,7 +18,6 @@ import (
 const (
 	diarizationPath  = "/v1/audio/diarization"
 	diarizationModel = "nemotron-3-diarization"
-	modelHeader      = "X-Tinfoil-Model"
 	// maxDiarizationEvent bounds one event from the diarizer.
 	maxDiarizationEvent = 1 << 20
 	// maxQueuedSpeech bounds the audio held for a diarizer that is slow or
@@ -50,9 +50,6 @@ type diarizer struct {
 	state   func(string, string)
 	stop    context.CancelFunc
 	stopped chan struct{}
-	// connections counts the connections tried, and picks the enclave of the
-	// next one.
-	connections int
 
 	mu sync.Mutex
 	// queue holds what is yet to be sent, queued the bytes of audio in it;
@@ -99,11 +96,8 @@ type diarizationEvent struct {
 }
 
 func (c *caller) Diarize(ctx context.Context, state func(string, string)) voice.Diarizer {
-	if len(c.service.diarizers) == 0 {
-		return nil
-	}
 	ctx, stop := context.WithCancel(ctx)
-	d := &diarizer{caller: c, connections: c.service.first(len(c.service.diarizers)), state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
+	d := &diarizer{caller: c, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
 	go d.run(ctx)
 	return d
 }
@@ -174,24 +168,14 @@ func (d *diarizer) run(ctx context.Context) {
 	}
 }
 
-// connect serves one connection, to the enclave after the one of the last
-// connection, and returns why it ended. The credential goes to a verified
-// enclave only.
+// connect serves one connection and returns why it ended.
 func (d *diarizer) connect(ctx context.Context, ready func()) string {
-	enclaves := d.caller.service.diarizers
-	enclave := enclaves[d.connections%len(enclaves)]
-	d.connections++
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
-	client, err := enclave.verified(dialing)
-	if err != nil {
-		cancel()
-		return "the diarizer enclave could not be verified"
-	}
-	header := http.Header{modelHeader: {diarizationModel}}
-	if enclave.host != "" {
-		header.Set("Authorization", d.caller.credential())
-	}
-	conn, response, err := websocket.Dial(dialing, enclave.base+diarizationPath, &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
+	query := url.Values{"model": {diarizationModel}}
+	conn, response, err := websocket.Dial(dialing, d.caller.service.base+diarizationPath+"?"+query.Encode(), &websocket.DialOptions{
+		HTTPClient: d.caller.service.client,
+		HTTPHeader: http.Header{"Authorization": {d.caller.credential()}},
+	})
 	cancel()
 	if err != nil {
 		if response != nil {

@@ -19,8 +19,8 @@ type Upstream interface {
 	// Decide returns, for each yes-or-no question about a text, how likely
 	// its answer is yes, under the question's name.
 	Decide(ctx context.Context, request DecisionRequest) (map[string]float64, error)
-	// Diarize opens a diarizer that lasts until it is closed, or returns nil
-	// when the service has none. It calls state when its connection changes.
+	// Diarize opens a diarizer that lasts until it is closed. It calls state
+	// when its connection changes.
 	Diarize(ctx context.Context, state func(state, detail string)) Diarizer
 }
 

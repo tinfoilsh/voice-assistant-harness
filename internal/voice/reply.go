@@ -52,10 +52,7 @@ const (
 	samplesPerMS   = OutputSampleRate / 1000
 )
 
-var (
-	errReplyRunning = errors.New("the conversation cannot be changed while a reply is running")
-	errNoDiarizer   = errors.New(noDiarizer)
-)
+var errReplyRunning = errors.New("the conversation cannot be changed while a reply is running")
 
 // reply is the assistant's answer to a turn. Session.mu guards its fields
 // below the channels.

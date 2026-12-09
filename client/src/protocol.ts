@@ -56,8 +56,7 @@ export interface Session {
   assistant_name: string;
   /**
    * Tell the people who speak apart by their voices: each spoken turn names
-   * its speakers, numbered in the order they were first heard. The service
-   * leaves it off when it has no diarizer.
+   * its speakers, numbered in the order they were first heard.
    */
   multiple_speakers: boolean;
   /**
@@ -124,7 +123,7 @@ export type ClientEvent = { event_id?: string } & (
 export interface ErrorDetail {
   type: "invalid_request_error" | "server_error";
   /** `session_ended` comes last: the session is over. */
-  code: "invalid_event" | "invalid_settings" | "transcription_failed" | "diarization_failed" | "response_failed" | "session_ended";
+  code: "invalid_event" | "invalid_settings" | "transcription_failed" | "response_failed" | "session_ended";
   message: string;
   event_id?: string;
 }
