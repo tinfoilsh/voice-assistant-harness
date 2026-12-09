@@ -1,0 +1,311 @@
+package voice
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// The clip is synthetic speech: "I would like to know" from 320 to 1856 ms,
+// then "the capital of Australia" from 3008 to 4512 ms.
+const (
+	clipFile        = "../vad/testdata/speech.s16le"
+	firstSpeechEnd  = 1856
+	secondSpeechAt  = 3008
+	secondSpeechEnd = 4512
+	// A place in the audio is as exact as a window.
+	windowMS = int(windowDuration / time.Millisecond)
+)
+
+// clip returns the clip's audio from one millisecond to another.
+func clip(t *testing.T, from, to int) []byte {
+	t.Helper()
+	audio, err := os.ReadFile(clipFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return audio[from*InputSampleRate/1000*2 : min(len(audio), to*InputSampleRate/1000*2)]
+}
+
+const wholeClip = 1 << 30
+
+// stream sends audio as a client does, in pieces that are not whole windows.
+func (c *client) stream(audio []byte) {
+	for piece := range slices.Chunk(audio, 700) {
+		c.send(ClientAudioAppend, ClientEvent{Audio: piece})
+	}
+}
+
+func near(got *int, want int) bool {
+	return got != nil && *got >= want-windowMS && *got <= want+windowMS
+}
+
+func TestSpeechInTheAudioBecomesTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would like to know", "the capital of Australia"}}
+		c := newClient(t, up, `{"respond":"on_request","audio":{"input":{"turn_detection":{"type":"server_vad"}}}}`)
+		c.stream(clip(t, 0, wholeClip))
+		// The client sends nothing more: the turn ends all the same.
+		time.Sleep(2 * time.Second)
+
+		first, second := c.next(ServerSpeechStarted, 1), c.next(ServerSpeechStarted, 2)
+		// A turn's audio starts with what came just before its speech.
+		if !near(first.AudioStartMS, 0) || !near(second.AudioStartMS, secondSpeechAt-int(prefixPadding.Milliseconds())) || first.ItemID == second.ItemID {
+			t.Fatalf("speech started at %d ms in %q and at %d ms in %q", *first.AudioStartMS, first.ItemID, *second.AudioStartMS, second.ItemID)
+		}
+		if stopped, later := c.next(ServerSpeechStopped, 1), c.next(ServerSpeechStopped, 2); !near(stopped.AudioEndMS, firstSpeechEnd) ||
+			!near(later.AudioEndMS, secondSpeechEnd) || stopped.ItemID != first.ItemID {
+			t.Fatalf("speech stopped at %d and %d ms", *stopped.AudioEndMS, *later.AudioEndMS)
+		}
+		if said := c.next(ServerTranscriptCompleted, 2); said.Transcript != "the capital of Australia" || said.ItemID != second.ItemID ||
+			c.next(ServerAudioCommitted, 2).ItemID != second.ItemID {
+			t.Fatalf("second turn %+v", said)
+		}
+		if got := c.history(); !slices.Equal(got, []string{"user:I would like to know the capital of Australia"}) || c.count(ServerSpeechStarted) != 2 {
+			t.Fatalf("history %q after %v", got, c.types())
+		}
+		// The recognizer gets the speech and its edges, not the silence.
+		up.mu.Lock()
+		heard := up.transcriber.appended / 2 * 1000 / InputSampleRate
+		up.mu.Unlock()
+		if speech := firstSpeechEnd + secondSpeechEnd - secondSpeechAt; heard < speech || heard > speech+1500 {
+			t.Fatalf("the recognizer got %d ms of audio for %d ms of speech", heard, speech)
+		}
+	})
+}
+
+func TestTurnEndsWhenTheClientStopsSendingAudio(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would like to know"}, turns: []stubTurn{{text: "What?"}}}
+		c := newClient(t, up, "")
+		began := time.Now()
+		c.stream(clip(t, 0, firstSpeechEnd))
+		synctest.Wait()
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerSpeechStopped)+c.count(ServerAudioCommitted) != 0 {
+			t.Fatalf("while the caller speaks: %v", c.types())
+		}
+		c.next(ServerAudioCommitted, 1)
+		// The time without audio counts as silence, from when it began.
+		if waited, want := time.Since(began), eagerness[EagernessAuto].end; waited < want || waited > want+idleAfter {
+			t.Fatalf("the turn ended %v after the audio did", waited)
+		}
+		if done := c.playAll(1); done.Status != StatusCompleted {
+			t.Fatalf("reply %+v", done)
+		}
+		// The time without audio is no part of the audio the client sent.
+		c.stream(clip(t, firstSpeechEnd, wholeClip))
+		if started, stopped := c.next(ServerSpeechStarted, 2), c.next(ServerSpeechStopped, 2); !near(started.AudioStartMS, secondSpeechAt-int(prefixPadding.Milliseconds())) ||
+			!near(stopped.AudioEndMS, secondSpeechEnd) {
+			t.Fatalf("after a pause, speech from %d to %d ms", *started.AudioStartMS, *stopped.AudioEndMS)
+		}
+	})
+}
+
+// talking opens a session whose first reply is being played.
+func talking(t *testing.T, up *stubUpstream, settings string) (*client, string) {
+	up.turns = append([]stubTurn{{text: "Once upon a time there was a lighthouse keeper."}}, up.turns...)
+	later := up.transcripts
+	up.transcripts = nil
+	c := newClient(t, up, settings)
+	c.say(up, "Tell me a story")
+	c.next(ServerTranscriptCompleted, 1)
+	up.mu.Lock()
+	up.transcripts = later
+	up.mu.Unlock()
+	response := c.next(ServerResponseCreated, 1).Response.ID
+	c.wait(ServerAudioDone, 1, response)
+	c.send(ClientOutputStarted, ClientEvent{ResponseID: response})
+	return c, response
+}
+
+func TestSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would like to know"}, turns: []stubTurn{{text: "Know what?"}}}
+		c, response := talking(t, up, "")
+		// The speech starts at 320 ms: a quarter of a second of it is not
+		// enough, an echo is often that long.
+		c.stream(clip(t, 0, 544))
+		synctest.Wait()
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputClear) != 0 {
+			t.Fatalf("after 224 ms of speech: %v", c.types())
+		}
+		c.stream(clip(t, 544, firstSpeechEnd))
+		if clear := c.next(ServerOutputClear, 1); clear.ResponseID != response {
+			t.Fatalf("clear %+v", clear)
+		}
+		played := 100
+		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		done := c.wait(ServerResponseDone, 1, response).Response
+		if done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected || done.Metrics.PlayedMS != played || done.Metrics.TextHeard != "Once upon a time..." {
+			t.Fatalf("reply %+v with %+v", done, done.Metrics)
+		}
+		c.playAll(2)
+		want := []string{"user:Tell me a story", "assistant:Once upon a time...", "user:I would like to know", "assistant:Know what?"}
+		if got := c.history(); !slices.Equal(got, want) {
+			t.Fatalf("history %q", got)
+		}
+	})
+}
+
+func TestWithInterruptionsOffTheMicrophoneIsIgnoredDuringAReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would like to know"}, turns: []stubTurn{{text: "Know what?"}}}
+		c, response := talking(t, up, `{"interruptions":"off"}`)
+		heard := up.transcriber.appended
+		c.stream(clip(t, 0, firstSpeechEnd))
+		time.Sleep(time.Second)
+		if c.count(ServerSpeechStarted)+c.count(ServerOutputClear) != 0 || up.transcriber.appended != heard {
+			t.Fatalf("speech during the reply was heard: %v", c.types())
+		}
+		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		c.wait(ServerResponseDone, 1, response)
+
+		c.stream(clip(t, 0, firstSpeechEnd))
+		c.playAll(2)
+		if c.count(ServerSpeechStarted) != 1 {
+			t.Fatalf("speech after the reply: %v", c.types())
+		}
+	})
+}
+
+// meant is a decision model that finds words said over a reply meant to stop
+// it once they hold the word it is given, and never without one.
+func meant(word string) func(context.Context, DecisionRequest) (map[string]float64, error) {
+	return func(_ context.Context, request DecisionRequest) (map[string]float64, error) {
+		answers := map[string]float64{}
+		for _, question := range request.Questions {
+			answers[question.Name] = testYes
+			if question.Name == questionInterruption && (word == "" || !strings.HasSuffix(request.Input, word)) {
+				answers[question.Name] = testNo
+			}
+		}
+		return answers, nil
+	}
+}
+
+const onlyMeant = `{"interruptions":"intentional"}`
+
+func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: meant(""), transcripts: []string{"uh huh yeah"}}
+		c, response := talking(t, up, onlyMeant)
+		c.stream(clip(t, 0, 1200))
+		synctest.Wait()
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputClear) != 0 || len(up.judged()) != 1 {
+			t.Fatalf("before any word: %v, %d verdicts", c.types(), len(up.judged()))
+		}
+		// The words are judged as they come.
+		up.transcriber.partial(" uh")
+		synctest.Wait()
+		up.transcriber.partial(" huh")
+		synctest.Wait()
+		judged := up.judged()
+		want := "(assistant, speaking now): Once upon a time there was a lighthouse keeper.\n" + latestLine + "uh"
+		if len(judged) != 3 || judged[1].Questions[0].Name != questionInterruption || !strings.HasSuffix(judged[1].Input, want) ||
+			!strings.HasSuffix(judged[2].Input, want+" huh") {
+			t.Fatalf("the decision model read %+v", judged)
+		}
+		c.stream(clip(t, 1200, firstSpeechEnd))
+		time.Sleep(2 * time.Second)
+
+		skipped := c.next(ServerResponseSkipped, 1)
+		if skipped.Reason != SkippedNotInterruption || *skipped.Judgment.Interruption != testNo || skipped.ItemID != c.next(ServerSpeechStarted, 1).ItemID {
+			t.Fatalf("skipped %+v with %+v", skipped, skipped.Judgment)
+		}
+		if c.count(ServerOutputClear) != 0 || c.count(ServerResponseCreated) != 1 {
+			t.Fatalf("the reply was stopped, or the words answered: %v", c.types())
+		}
+		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCompleted {
+			t.Fatalf("reply %+v", done)
+		}
+		// The words are in the conversation where they were said.
+		want2 := []string{"user:Tell me a story uh huh yeah", "assistant:Once upon a time there was a lighthouse keeper."}
+		if got := c.history(); !slices.Equal(got, want2) {
+			t.Fatalf("history %q", got)
+		}
+	})
+}
+
+func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: meant("stop"), transcripts: []string{"well stop"}, turns: []stubTurn{{text: "Stopping."}}}
+		c, response := talking(t, up, onlyMeant)
+		c.stream(clip(t, 0, 1200))
+		up.transcriber.partial(" well")
+		synctest.Wait()
+		if c.count(ServerOutputClear) != 0 {
+			t.Fatalf("a word that was not meant to stop the reply did: %v", c.types())
+		}
+		up.transcriber.partial(" stop")
+		c.wait(ServerOutputClear, 1, response)
+		played := 50
+		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected {
+			t.Fatalf("reply %+v", done)
+		}
+		c.stream(clip(t, 1200, firstSpeechEnd))
+		c.playAll(2)
+		if c.count(ServerResponseSkipped) != 0 {
+			t.Fatalf("the interruption was not answered: %v", c.types())
+		}
+	})
+}
+
+func TestSpeechWithoutAVerdictOnItsWordsStopsTheReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: meant("")}
+		c, response := talking(t, up, onlyMeant)
+		// Someone talks on and on, and no word comes from the recognizer.
+		talk := clip(t, 400, 1800)
+		c.stream(clip(t, 0, 400))
+		c.stream(talk)
+		c.stream(talk)
+		synctest.Wait()
+		if c.count(ServerOutputClear) != 0 {
+			t.Fatalf("after 2.8 s of speech: %v", c.types())
+		}
+		c.stream(talk)
+		c.wait(ServerOutputClear, 1, response)
+	})
+}
+
+func TestClientEndsTurnsWithTurnDetectionOff(t *testing.T) {
+	up := &stubUpstream{transcripts: []string{"Push to talk"}, turns: []stubTurn{{text: "Heard."}}}
+	c := newClient(t, up, `{"audio":{"input":{"turn_detection":null}}}`)
+	c.stream(clip(t, 0, 500))
+	c.send(ClientAudioCommit, ClientEvent{})
+	c.playAll(1)
+	up.mu.Lock()
+	heard := up.transcriber.appended
+	up.mu.Unlock()
+	if heard != len(clip(t, 0, 500)) || c.count(ServerSpeechStarted) != 0 || len(up.judged()) != 0 {
+		t.Fatalf("the recognizer got %d bytes; events %v", heard, c.types())
+	}
+	if got := c.history(); !slices.Equal(got, []string{"user:Push to talk", "assistant:Heard."}) {
+		t.Fatalf("history %q", got)
+	}
+
+	c.update(`{"audio":{"input":{"turn_detection":{"type":"server_vad"}}}}`)
+	c.send(ClientAudioCommit, ClientEvent{EventID: "late"})
+	if refused := c.next(ServerError, 1).Error; refused.Code != CodeInvalidEvent || refused.EventID != "late" {
+		t.Fatalf("error %+v", refused)
+	}
+}
+
+func TestClearDropsTheSpeechUnderWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{transcripts: []string{"I would"}}
+		c := newClient(t, up, "")
+		c.stream(clip(t, 0, 1000))
+		c.send(ClientAudioClear, ClientEvent{})
+		time.Sleep(2 * time.Second)
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerAudioCommitted)+c.count(ServerResponseCreated)+c.count(ServerItemDone) != 0 {
+			t.Fatalf("dropped speech left a trace: %v", c.types())
+		}
+	})
+}

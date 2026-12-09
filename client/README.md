@@ -1,21 +1,20 @@
 # Tinfoil Voice
 
-Tinfoil Voice is the browser client for the [voice assistant harness](..). It gives a web page a spoken conversation with a model: it captures the microphone, detects speech and the end of a turn in the page, sends the caller's speech to the harness, plays the reply as it arrives, and stops it when the caller talks over it. What the caller says and hears is plaintext only in the page and in enclaves.
+Tinfoil Voice is the browser client for the [voice assistant harness](..). It gives a web page a spoken conversation with a model: it captures the microphone and streams it to the harness, plays the reply as it arrives, and reports what was played. The harness finds the turns, answers them and stops a reply the caller talks over. What the caller says and hears is plaintext only in the page and in enclaves.
 
 ```ts
 import { EnclaveHTTPClient } from "tinfoil";
-import { VoiceAssistant } from "tinfoil-voice";
+import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant } from "tinfoil-voice";
 
 const enclave = await EnclaveHTTPClient.create("voice.example.com", { kind: "repoPin", repo: "owner/name" });
+const report = await enclave.ensureVerified();
 
 const assistant = await VoiceAssistant.create({
-  baseURL: enclave.baseURL,
-  fetch: enclave.fetch,
+  url: "wss://voice.example.com/v1/voice/realtime",
+  serverKey: sessionKey(report.verifiedFacts?.cryptoMaterialData(SESSION_KEY_ID, SESSION_KEY_FORMAT)),
   credential: () => accessToken,
-  session: { instructions: "You are a tutor.", speed: 1.1 },
-  tools: [{ definition: { type: "function", function: { name: "open_lesson", parameters: { type: "object", properties: {} } } }, run: () => openLesson() }],
-  detector: { modelURL: "/silero_vad.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
-  turnDetector: { modelURL: "/smart-turn-v3.2-cpu.onnx", wasmURL: "/ort-wasm-simd-threaded.wasm" },
+  session: { instructions: "You are a tutor.", audio: { output: { speed: 1.1 } }, interruptions: "intentional" },
+  tools: [{ definition: { type: "function", name: "open_lesson", parameters: { type: "object", properties: {} } }, run: () => openLesson() }],
   onEvent: (event) => render(event),
   onActivity: (activity) => show(activity),
   onClose: (error) => reconnect(error),
@@ -23,18 +22,11 @@ const assistant = await VoiceAssistant.create({
 await assistant.startMicrophone();
 ```
 
-Create the assistant from a click, so that the browser lets the page play audio. `credential` returns the caller's Tinfoil API key or access token and is read for every request; leave it out when a relay of yours adds the key. Tools run in the page. `assistant.history` holds the conversation as the caller heard it; pass it as `session.messages` to continue it in a new session.
+Create the assistant from a click, so that the browser lets the page play audio. `serverKey` is the session key that the enclave's verified attestation endorses. `credential` returns the caller's Tinfoil API key or access token and is read again from time to time; leave it out when a relay of yours adds the key. Tools run in the page. `assistant.items` holds the conversation as the caller heard it; pass it as `items` to continue it in a new session.
 
-A turn ends after 640 ms of silence. `turnDetector` is optional: with it, a turn that does not sound complete to an end-of-turn model stays open until more speech or 1.5 s of silence, and `assistant.setTurnHold(false)` switches that off. The model is asked 256 ms before the turn would end and runs on the page's main thread, for about 0.1 s on a fast desktop processor; a turn's end waits for an answer that takes longer.
+`session` takes the harness's [settings](../README.md#settings), and `assistant.update` changes them later: how a turn's end is found, which turns are answered (`respond`), what talking over a reply does (`interruptions`), whether speakers are told apart (`multiple_speakers`). `assistant.sendText` sends a typed turn, `assistant.respond` asks for a reply when `respond` is `on_request`, `assistant.endTurn` ends a turn when turn detection is off, and `assistant.stop` stops a reply.
 
-The page serves `ort-wasm-simd-threaded.wasm` from `onnxruntime-web` itself, and the models in `assets` of this package:
-
-| File | Model | Source | SHA-256 | License |
-|---|---|---|---|---|
-| `silero_vad.onnx` | Silero VAD v6.3 | `src/silero_vad/data/silero_vad.onnx` of [snakers4/silero-vad](https://github.com/snakers4/silero-vad/tree/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01) at tag `v6.3`, the file of the `silero-vad` 6.3 package | `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` | MIT |
-| `smart-turn-v3.2-cpu.onnx` | Smart Turn v3.2 with 8-bit weights | [pipecat-ai/smart-turn-v3](https://huggingface.co/pipecat-ai/smart-turn-v3/tree/f766f81d3cfdf7737ac64aad813d91bbfd56bf93) at revision `f766f81d3cfdf7737ac64aad813d91bbfd56bf93` | `2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f` | BSD-2-Clause |
-
-`VoiceConnection`, `Capture`, `Player`, `SpeechDetector`, `TurnDetector` and `Endpointer` are exported for a page that wants only some of the parts.
+`VoiceConnection`, `Capture` and `Player` are exported for a page that wants only some of the parts, and [src/protocol.ts](src/protocol.ts) types every event.
 
 ## Development
 

@@ -8,8 +8,7 @@
   "types": "dist/index.d.ts",
   "sideEffects": false,
   "files": [
-    "dist",
-    "assets"
+    "dist"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -19,8 +18,7 @@
     "build:demo": "vite build demo"
   },
   "dependencies": {
-    "@tinfoilsh/noise": "https://github.com/tinfoilsh/noise/releases/download/v0.1.0-rc.1/tinfoilsh-noise-0.1.0-rc.1.tgz",
-    "onnxruntime-web": "1.31.1"
+    "@tinfoilsh/noise": "https://github.com/tinfoilsh/noise/releases/download/v0.1.0-rc.1/tinfoilsh-noise-0.1.0-rc.1.tgz"
   },
   "devDependencies": {
     "tinfoil": "2.0.0-rc.7",

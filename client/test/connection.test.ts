@@ -7,7 +7,7 @@ import type { ServerEvent } from "../src/protocol.js";
 const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
 const FRAME_BYTES = 65518;
-const READY = { type: "session.ready", config: { speed: 1 } };
+const CREATED = { type: "session.created", session: { assistant_name: "Kevin" } };
 
 type Received = { type: string; credential?: string; session?: unknown; audio?: string };
 
@@ -96,7 +96,7 @@ async function open(enclave: Enclave, credential: () => string | undefined = () 
     url: "wss://voice.example/v1/voice/realtime",
     serverKey,
     credential,
-    session: { speed: 1.2 },
+    session: { assistant_name: "Ada" },
     onEvent: (event) => events.push(event),
     onClose: (error) => closed.push(error),
     connect: enclave.connect,
@@ -105,20 +105,20 @@ async function open(enclave: Enclave, credential: () => string | undefined = () 
   // The enclave answers once it has the first event.
   void (async () => {
     while (enclave.received.length === 0) await settle();
-    enclave.emit(READY);
+    enclave.emit(CREATED);
   })();
-  const config = await opening;
-  return { connection, events, closed, config };
+  const session = await opening;
+  return { connection, events, closed, session };
 }
 
 describe("VoiceConnection", () => {
   it("opens a sealed channel and sends the credential inside it", async () => {
     const enclave = new Enclave();
-    const { events, config } = await open(enclave);
+    const { events, session } = await open(enclave);
     expect(enclave.protocol).toBe("tinfoil-noise-v1");
-    expect(config).toEqual(READY.config);
-    expect(events).toEqual([READY]);
-    expect(enclave.received).toEqual([{ type: "session.update", credential: "token-1", session: { speed: 1.2 } }]);
+    expect(session).toEqual(CREATED.session);
+    expect(events).toEqual([CREATED]);
+    expect(enclave.received).toEqual([{ type: "session.update", credential: "token-1", session: { assistant_name: "Ada" } }]);
     // Nothing of it is readable on the network.
     const seen = enclave.wire.map((message) => new TextDecoder().decode(message)).join("");
     expect(seen).not.toContain("token-1");
@@ -129,14 +129,14 @@ describe("VoiceConnection", () => {
     const enclave = new Enclave();
     const { connection, events } = await open(enclave);
     const audio = "A".repeat(3 * FRAME_BYTES + 5);
-    connection.send({ type: "audio", audio }, { type: "turn.end" });
+    connection.send({ type: "input_audio_buffer.append", audio }, { type: "input_audio_buffer.commit" });
     await settle();
-    expect(enclave.received.slice(1)).toEqual([{ type: "audio", audio }, { type: "turn.end" }]);
+    expect(enclave.received.slice(1)).toEqual([{ type: "input_audio_buffer.append", audio }, { type: "input_audio_buffer.commit" }]);
 
-    enclave.emit({ type: "audio", response: "r1", audio, first_sample: 0 }, 1000);
-    enclave.emit({ type: "notice", message: "after" });
-    expect(events.slice(1).map((event) => event.type)).toEqual(["audio", "notice"]);
-    expect((events[1] as { audio: string }).audio).toBe(audio);
+    enclave.emit({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_2", delta: audio }, 1000);
+    enclave.emit({ type: "response.output_audio.done", response_id: "resp_1" });
+    expect(events.slice(1).map((event) => event.type)).toEqual(["response.output_audio.delta", "response.output_audio.done"]);
+    expect((events[1] as { delta: string }).delta).toBe(audio);
   });
 
   it("refuses an enclave that does not hold the attested key", async () => {
@@ -157,16 +157,18 @@ describe("VoiceConnection", () => {
     const opening = connection.open();
     while (enclave.received.length === 0) await settle();
     expect(enclave.received[0]).toEqual({ type: "session.update", session: {} });
-    enclave.emit({ type: "error", scope: "session", message: "the first event must carry a credential" });
+    enclave.emit({ type: "error", error: { type: "invalid_request_error", code: "session_ended", message: "the first event must carry a credential" } });
     await expect(opening).rejects.toThrow("the first event must carry a credential");
   });
 
   it("ends when the harness closes the session or a message was tampered with", async () => {
     const first = new Enclave();
     const refused = await open(first);
-    first.emit({ type: "error", scope: "session", message: "the model services refused the credential" });
+    first.emit({ type: "error", error: { type: "server_error", code: "response_failed", message: "the reply failed" } });
+    expect(refused.closed).toEqual([]);
+    first.emit({ type: "error", error: { type: "invalid_request_error", code: "session_ended", message: "the model services refused the credential" } });
     expect(refused.closed.map((error) => error?.message)).toEqual(["the model services refused the credential"]);
-    refused.connection.send({ type: "turn.end" });
+    refused.connection.send({ type: "input_audio_buffer.commit" });
     await settle();
     expect(first.received).toHaveLength(1);
 

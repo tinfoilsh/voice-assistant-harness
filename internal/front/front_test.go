@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,9 @@ func (u *stub) Chat(ctx context.Context, request voice.ChatRequest, delta func(v
 	return voice.ChatResult{FinishReason: "stop"}, nil
 }
 
-func (u *stub) Decide(context.Context, voice.DecisionRequest) (float64, error) { return 1, nil }
+func (u *stub) Decide(context.Context, voice.DecisionRequest) (map[string]float64, error) {
+	return nil, context.Canceled
+}
 
 func (u *stub) Diarize(context.Context, func(string, string)) voice.Diarizer { return nil }
 
@@ -231,14 +234,17 @@ func (c *call) send(event any) {
 	}
 }
 
+// byHand has the caller end its turns itself, so that a test needs no speech.
+const byHand = `{"audio":{"input":{"turn_detection":null}}}`
+
 // start is a caller's first event.
-func start(credential string, config *voice.ConfigUpdate) map[string]any {
+func start(credential, settings string) map[string]any {
 	first := map[string]any{"type": voice.ClientSessionUpdate}
 	if credential != "" {
 		first["credential"] = credential
 	}
-	if config != nil {
-		first["session"] = config
+	if settings != "" {
+		first["session"] = json.RawMessage(settings)
 	}
 	return first
 }
@@ -268,42 +274,49 @@ func (c *call) awaitClosed() websocket.StatusCode {
 	}
 }
 
-func played(response string, samples int) voice.ClientEvent {
-	return voice.ClientEvent{Type: voice.ClientPlayback, Response: response, PlayedSamples: &samples, Started: true, Drained: true}
+// turn speaks one turn and returns the conversation once its reply was heard.
+func (c *call) turn() []voice.Item {
+	c.t.Helper()
+	c.send(voice.ClientEvent{Type: voice.ClientAudioAppend, Audio: make([]byte, 640)})
+	c.send(voice.ClientEvent{Type: voice.ClientAudioCommit})
+	if said := c.await(voice.ServerTranscriptCompleted); said.Transcript != heardWords {
+		c.t.Fatalf("transcript %q", said.Transcript)
+	}
+	heard := []voice.Item{*c.await(voice.ServerItemDone).Item}
+	started := c.await(voice.ServerResponseCreated).Response.ID
+	if audio, err := base64.StdEncoding.DecodeString(c.await(voice.ServerAudioDelta).Delta); err != nil || len(audio) != replyPCMLen {
+		c.t.Fatalf("audio event carries %d bytes: %v", len(audio), err)
+	}
+	c.await(voice.ServerAudioDone)
+	c.send(voice.ClientEvent{Type: voice.ClientOutputStarted, ResponseID: started})
+	c.send(voice.ClientEvent{Type: voice.ClientOutputStopped, ResponseID: started})
+	heard = append(heard, *c.await(voice.ServerItemDone).Item)
+	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || done.Metrics.TextHeard != replyWords {
+		c.t.Fatalf("reply ended as %+v", done)
+	}
+	return heard
 }
 
-// turn speaks one turn and returns the conversation once its reply was heard.
-func (c *call) turn() []voice.Message {
-	c.t.Helper()
-	c.send(voice.ClientEvent{Type: voice.ClientAudio, Audio: make([]byte, 640)})
-	c.send(voice.ClientEvent{Type: voice.ClientTurnEnd})
-	if said := c.await(voice.ServerTranscriptFinal); said.Text != heardWords {
-		c.t.Fatalf("transcript %q", said.Text)
-	}
-	started := c.await(voice.ServerResponseStart)
-	if audio := c.await(voice.ServerAudio); len(audio.Audio) != replyPCMLen {
-		c.t.Fatalf("audio event carries %d bytes", len(audio.Audio))
-	}
-	end := c.await(voice.ServerAudioEnd)
-	c.send(played(started.Response, *end.Samples))
-	history := c.await(voice.ServerHistory)
-	if done := c.await(voice.ServerResponseDone); done.Done.Status != voice.StatusCompleted || done.Done.TextHeard != replyWords {
-		c.t.Fatalf("reply ended as %+v", done.Done)
-	}
-	return history.Messages
+// typed sends a typed turn.
+func (c *call) typed(words string) {
+	c.send(voice.ClientEvent{Type: voice.ClientItemCreate, Item: &voice.Item{
+		Type: voice.ItemMessage, Role: voice.RoleUser, Content: []voice.Content{{Type: voice.ContentInputText, Text: words}},
+	}})
+	c.send(voice.ClientEvent{Type: voice.ClientResponseCreate})
 }
 
 func TestSpokenTurnsWithTheCredentialInTheChannel(t *testing.T) {
 	h := newHarness(t, 4)
-	speed := 1.0
 	c := h.open(nil)
-	c.send(start(firstKey, &voice.ConfigUpdate{Speed: &speed}))
-	c.await(voice.ServerSessionReady)
-	if history := c.turn(); len(history) != 2 || *history[1].Content != replyWords {
-		t.Fatalf("history %+v", history)
+	c.send(start(firstKey, byHand))
+	if created := c.await(voice.ServerSessionCreated); created.Session.Audio.Input.TurnDetection != nil {
+		t.Fatalf("settings %+v", created.Session.Audio.Input)
+	}
+	if heard := c.turn(); len(heard) != 2 || heard[0].Content[0].Transcript != heardWords || heard[1].Content[0].Transcript != replyWords {
+		t.Fatalf("conversation %+v", heard)
 	}
 	// A new credential replaces the first without touching the settings.
-	c.send(start(secondKey, nil))
+	c.send(start(secondKey, ""))
 	c.turn()
 	if used := h.services.used(); len(used) != 2 || used[0] != "Bearer "+firstKey || used[1] != "Bearer "+secondKey {
 		t.Fatalf("credentials used upstream: %q", used)
@@ -315,8 +328,8 @@ func TestSpokenTurnsWithTheCredentialInTheChannel(t *testing.T) {
 func TestCredentialOfTheRequestServesACallerWithoutOne(t *testing.T) {
 	h := newHarness(t, 4)
 	c := h.open(http.Header{"Authorization": {"Bearer " + firstKey}})
-	c.send(start("", nil))
-	c.await(voice.ServerSessionReady)
+	c.send(start("", byHand))
+	c.await(voice.ServerSessionCreated)
 	c.turn()
 	if used := h.services.used(); len(used) != 1 || used[0] != "Bearer "+firstKey {
 		t.Fatalf("credentials used upstream: %q", used)
@@ -325,16 +338,16 @@ func TestCredentialOfTheRequestServesACallerWithoutOne(t *testing.T) {
 
 func TestSessionsThatMayNotStart(t *testing.T) {
 	h := newHarness(t, 4)
-	fast := 9.0
 	for name, first := range map[string]any{
-		"no credential":          start("", nil),
-		"another first event":    voice.ClientEvent{Type: voice.ClientText, Text: "Hello"},
-		"a setting out of range": start(firstKey, &voice.ConfigUpdate{Speed: &fast}),
+		"no credential":          start("", ""),
+		"another first event":    voice.ClientEvent{Type: voice.ClientResponseCreate},
+		"a setting out of range": start(firstKey, `{"audio":{"output":{"speed":9}}}`),
+		"a setting it has not":   start(firstKey, `{"gate":true}`),
 	} {
 		c := h.open(nil)
 		c.send(first)
-		if refused := c.await(voice.ServerError); refused.Scope != "session" {
-			t.Fatalf("%s: refused with %+v", name, refused)
+		if refused := c.await(voice.ServerError); refused.Error.Code != voice.CodeSessionEnded {
+			t.Fatalf("%s: refused with %+v", name, refused.Error)
 		}
 		if status := c.awaitClosed(); status != websocket.StatusNormalClosure {
 			t.Fatalf("%s: the channel closed with %v", name, status)
@@ -346,12 +359,12 @@ func TestSessionsThatMayNotStart(t *testing.T) {
 func TestRefusedCredentialEndsTheSession(t *testing.T) {
 	h := newHarness(t, 4)
 	c := h.open(nil)
-	c.send(start(refusedKey, nil))
-	c.await(voice.ServerSessionReady)
-	c.send(voice.ClientEvent{Type: voice.ClientText, Text: "Hello"})
+	c.send(start(refusedKey, ""))
+	c.await(voice.ServerSessionCreated)
+	c.typed("Hello")
 	for {
 		closing := c.await(voice.ServerError)
-		if closing.Scope == "session" {
+		if closing.Error.Code == voice.CodeSessionEnded {
 			break
 		}
 	}
