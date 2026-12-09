@@ -66,11 +66,12 @@
       <label title="What people call the assistant (assistant_name)">named
         <input type="text" id="inp-name" size="8" maxlength="64">
       </label>
-      <label title="What your voice does to a reply that is being played (interruptions). Speech meant to stop it: a decision model reads your words as they are recognized, so a remark to someone else or a word of agreement leaves the reply playing.">Talking over a reply
+      <label title="What stops a reply that is being played (interruptions). Words: the reply gets quieter when someone starts talking and stops at the first recognized word, so a cough or a noise does not stop it. Words meant for it: a decision model reads the words, so a remark to someone else or a word of agreement leaves the reply playing. Any sound: the reply stops at once, also for a noise.">A reply is stopped by
         <select id="sel-interruptions">
-          <option value="any_speech">stops it</option>
-          <option value="intentional">stops it when meant to</option>
-          <option value="off">is ignored</option>
+          <option value="any_speech">words</option>
+          <option value="intentional">words meant for it</option>
+          <option value="any_sound">any sound</option>
+          <option value="off">nothing</option>
         </select>
       </label>
       <label title="Each spoken turn is labelled with who said it, told apart by voice: Speaker 1, Speaker 2, in the order they first spoke (multiple_speakers). The reply model reads the labels too.">

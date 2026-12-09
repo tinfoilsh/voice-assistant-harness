@@ -365,6 +365,7 @@ func (s *Session) finishTurn(t *turn) {
 		if failure != "" {
 			s.emit(ServerEvent{Type: ServerTranscriptFailed, ItemID: t.item,
 				Error: &Error{Type: ErrorServer, Code: CodeTranscription, Message: failure + "; the turn was dropped"}})
+			s.restore(s.talkedOver(t))
 			return
 		}
 		if pending.text != "" {
@@ -375,6 +376,7 @@ func (s *Session) finishTurn(t *turn) {
 	if text == "" {
 		// Nothing was said: the turn is no part of the conversation.
 		s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item})
+		s.restore(s.talkedOver(t))
 		return
 	}
 	speakers := s.speakers(t)
@@ -383,16 +385,28 @@ func (s *Session) finishTurn(t *turn) {
 	s.mu.Lock()
 	respond := s.settings.Respond
 	s.mu.Unlock()
+	over := s.talkedOver(t)
 	if judgment := s.aside(t, text); judgment != nil {
 		s.addItem(item)
+		s.restore(over)
 		s.emit(ServerEvent{Type: ServerResponseSkipped, ItemID: t.item, Reason: SkippedNotInterruption, Judgment: judgment})
 		return
+	}
+	if over != nil {
+		s.askInterrupt(over, ReasonTurnDetected)
 	}
 	if respond == RespondOnRequest {
 		s.addItem(item)
 		return
 	}
 	s.startReply(&item, true)
+}
+
+// talkedOver returns the reply a turn's words are still to decide on.
+func (s *Session) talkedOver(t *turn) *reply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return t.over
 }
 
 // addItem makes an item part of the conversation.
@@ -514,13 +528,22 @@ func (s *Session) partial(delta string) {
 	said := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
 	words := len(strings.Fields(said))
 	over := t.over
-	judge := over != nil && over.status == statusRunning && !t.judging && words >= t.judgedWords+judgeEveryWords
+	running := over != nil && over.status == statusRunning
+	// Any word stops the reply unless only words meant for the assistant do.
+	stop := running && words > 0 && s.settings.Interruptions != InterruptionsIntentional
+	judge := running && !stop && !t.judging && words >= t.judgedWords+judgeEveryWords
+	if stop {
+		t.over = nil
+	}
 	if judge {
 		t.judging, t.judgedWords = true, words
 	}
 	item := t.item
 	s.mu.Unlock()
 	s.emit(ServerEvent{Type: ServerTranscriptDelta, ItemID: item, Delta: delta})
+	if stop {
+		s.askInterrupt(over, ReasonTurnDetected)
+	}
 	if judge {
 		s.tasks.Go(func() { s.judgeInterruption(t, over, said) })
 	}

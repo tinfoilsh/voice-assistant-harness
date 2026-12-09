@@ -101,6 +101,8 @@ type reply struct {
 	playbackStarted bool
 	// asked is set once the reply is to be stopped.
 	asked bool
+	// ducked is set while the client plays the reply lower.
+	ducked bool
 	// cut is set when the model reached its token limit, with what to say
 	// of it.
 	cut             string

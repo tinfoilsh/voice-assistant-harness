@@ -3,6 +3,10 @@ import { PLAYER_PROCESSOR, PLAYER_WORKLET, addWorklet } from "./worklets.js";
 
 /** How long a flush waits for the audio thread before using the last report. */
 const FLUSH_WAIT_MS = 300;
+/** The volume of a reply while it is ducked, and how fast it gets there and back. */
+const DUCKED_GAIN = 0.25;
+const DUCK_SECONDS = 0.03;
+const RESTORE_SECONDS = 0.08;
 
 export interface PlayerHandlers {
   /** The first sample of a reply was rendered. */
@@ -31,14 +35,16 @@ interface PlayerMessage {
 export class Player {
   readonly context: AudioContext;
   readonly output: AudioWorkletNode;
+  private readonly volume: GainNode;
   private readonly prebufferMs: number;
   private reply = 0;
   private played = 0;
   private flushes: { reply: number; resolve: (played: number) => void }[] = [];
 
-  private constructor(context: AudioContext, output: AudioWorkletNode, prebufferMs: number, handlers: PlayerHandlers) {
+  private constructor(context: AudioContext, output: AudioWorkletNode, volume: GainNode, prebufferMs: number, handlers: PlayerHandlers) {
     this.context = context;
     this.output = output;
+    this.volume = volume;
     this.prebufferMs = prebufferMs;
     output.port.onmessage = (event: MessageEvent) => {
       const data = event.data as PlayerMessage;
@@ -65,8 +71,9 @@ export class Player {
     }
     await addWorklet(context, PLAYER_WORKLET);
     const output = new AudioWorkletNode(context, PLAYER_PROCESSOR, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-    output.connect(context.destination);
-    return new Player(context, output, prebufferMs, handlers);
+    const volume = context.createGain();
+    output.connect(volume).connect(context.destination);
+    return new Player(context, output, volume, prebufferMs, handlers);
   }
 
   /** Whether the browser lets the page play audio yet. */
@@ -78,6 +85,8 @@ export class Player {
   begin(): number {
     this.reply++;
     this.played = 0;
+    this.volume.gain.cancelScheduledValues(this.context.currentTime);
+    this.volume.gain.setValueAtTime(1, this.context.currentTime);
     this.output.port.postMessage({ type: "begin", num: this.reply, sourceRate: OUTPUT_SAMPLE_RATE, prebufferMs: this.prebufferMs });
     return this.reply;
   }
@@ -95,6 +104,12 @@ export class Player {
   /** No more audio follows for the reply. */
   end(reply: number): void {
     this.output.port.postMessage({ type: "end", num: reply });
+  }
+
+  /** Plays the reply lower, or at its own volume again. */
+  duck(reply: number, lower: boolean): void {
+    if (reply !== this.reply) return;
+    this.volume.gain.setTargetAtTime(lower ? DUCKED_GAIN : 1, this.context.currentTime, lower ? DUCK_SECONDS : RESTORE_SECONDS);
   }
 
   /** Stops the reply at once and resolves with the samples that were rendered. */
