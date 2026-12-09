@@ -33,6 +33,16 @@
     </div>
     <div id="speakers" class="controls small" hidden></div>
     <div class="controls small">
+      <label title="The language model that answers (model): any chat model of the inference router. Applies from the next reply.">Model
+        <input type="text" id="inp-model" list="models" size="18" maxlength="64">
+        <datalist id="models"></datalist>
+      </label>
+      <label title="What a reply is made of (output_modalities): speech with its words, or text with no audio. Applies from the next reply.">Replies
+        <select id="sel-output">
+          <option value="audio">spoken</option>
+          <option value="text">text only</option>
+        </select>
+      </label>
       <label>Voice model <select id="sel-tts"></select></label>
       <label>Voice <select id="sel-voice"></select></label>
       <label title="How fast replies are spoken. The pitch stays the same. Applies from the next reply.">Speed
@@ -82,6 +92,9 @@
     <form id="form-text" class="controls small">
       <input id="inp-text" type="text" placeholder="Or type a message" autocomplete="off">
       <button>Send</button>
+      <label title="A typed message asks for its reply as text, whatever the session's replies are (response.create with output_modalities of its own).">
+        <input type="checkbox" id="chk-typed-text"> answered in text
+      </label>
     </form>
     <details id="replay">
       <summary>Replay a recording (repeatable input without a microphone)</summary>
