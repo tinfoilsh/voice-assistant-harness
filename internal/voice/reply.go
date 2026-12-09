@@ -48,6 +48,9 @@ const (
 
 	finishLength = "length"
 
+	// notPlayed is where a text reply's playback is said to have stopped.
+	notPlayed = "a text reply is not played"
+
 	responseObject = "realtime.response"
 	samplesPerMS   = OutputSampleRate / 1000
 )
@@ -153,8 +156,9 @@ func (s *Session) mark(r *reply, name string) {
 // startReply answers the conversation, after adding item to it as the
 // caller's turn when there is one. A spoken turn's reply is produced at once
 // and held until the decision model has judged the turn, where the settings
-// ask for that; a reply the client asks for is always given.
-func (s *Session) startReply(item *Item, spoken bool) {
+// ask for that; a reply the client asks for is always given, with the
+// settings of its own when the client named some.
+func (s *Session) startReply(item *Item, spoken bool, own *Settings) {
 	if !s.lockFlow(s.ctx) {
 		return
 	}
@@ -171,6 +175,9 @@ func (s *Session) startReply(item *Item, spoken bool) {
 	}
 	s.mu.Lock()
 	settings := s.settings
+	if own != nil {
+		settings = *own
+	}
 	turns := 0
 	if spoken {
 		turns = s.continued + 1
@@ -237,7 +244,8 @@ func (s *Session) announce(r *reply) {
 	judgment := r.judgment
 	s.mu.Unlock()
 	s.emit(ServerEvent{Type: ServerResponseCreated, Response: &Response{
-		ID: r.id, Object: responseObject, Status: StatusInProgress, Output: []Item{}, Judgment: judgment,
+		ID: r.id, Object: responseObject, Status: StatusInProgress, Output: []Item{}, OutputModalities: r.settings.OutputModalities,
+		Judgment: judgment,
 	}})
 }
 
@@ -257,12 +265,17 @@ func (s *Session) run(r *reply) {
 	if r.ctx.Err() != nil {
 		return
 	}
+	written := r.settings.textOnly()
 	s.mu.Lock()
-	r.markLocked("audio_end")
+	if !written {
+		r.markLocked("audio_end")
+	}
 	samples := r.audioSamples
 	remaining := time.Duration(r.audioSamples-r.heardLocked()) * time.Second / OutputSampleRate
 	s.mu.Unlock()
-	s.emit(ServerEvent{Type: ServerAudioDone, ResponseID: r.id})
+	if !written {
+		s.emit(ServerEvent{Type: ServerAudioDone, ResponseID: r.id})
+	}
 	confirmed := true
 	if samples > 0 {
 		timeout := time.NewTimer(remaining + drainGrace)
@@ -291,7 +304,9 @@ func (s *Session) run(r *reply) {
 	if failure != nil {
 		status, reason = StatusFailed, failure.Error()
 	}
-	if confirmed {
+	if written {
+		s.finish(r, status, reason, 0, notPlayed)
+	} else if confirmed {
 		s.finish(r, status, reason, samples, "the client finished playback")
 	} else {
 		s.finish(r, status, reason, played, "estimated from the playback clock (the end of playback was not confirmed)")
@@ -318,6 +333,7 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 	messages := append([]Message{{Role: "system", Content: &instructions}}, chatMessages(s.items, label, room || label)...)
 	s.mu.Unlock()
 	tools := chatTools(r.settings.Tools)
+	written := r.settings.textOnly()
 	limit := maxReplyTokens
 	if r.settings.Reasoning.Effort != reasoningOff {
 		limit += maxReasoningTokens
@@ -371,6 +387,10 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 				s.emit(ServerEvent{Type: ServerOutputItemAdded, ResponseID: r.id,
 					Item: &Item{ID: current.item, Type: ItemMessage, Role: RoleAssistant, Status: StatusInProgress}})
 			}
+			if written {
+				s.emit(ServerEvent{Type: ServerWrittenDelta, ResponseID: r.id, ItemID: current.item, Delta: delta.Text})
+				return
+			}
 			s.emit(ServerEvent{Type: ServerTextDelta, ResponseID: r.id, ItemID: current.item, Delta: delta.Text})
 			passErr = pass(chunker.Feed(delta.Text))
 		})
@@ -392,6 +412,9 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 		r.markLocked(numbered("llm_done", index))
 		text := strings.TrimSpace(current.text)
 		s.mu.Unlock()
+		if written && text != "" {
+			s.emit(ServerEvent{Type: ServerWrittenDone, ResponseID: r.id, ItemID: current.item, Text: text})
+		}
 		if len(result.ToolCalls) == 0 {
 			if result.FinishReason == finishLength {
 				cut := fmt.Sprintf("the reply reached its limit of %d tokens and ends there", limit)
@@ -618,6 +641,11 @@ func (s *Session) interruptLocked(r *reply, reason string) {
 	estimate := r.heardLocked()
 	s.mu.Unlock()
 	r.cancel()
+	if r.settings.textOnly() {
+		<-r.finished
+		s.finish(r, StatusCancelled, reason, 0, notPlayed)
+		return
+	}
 	s.emit(ServerEvent{Type: ServerOutputClear, ResponseID: r.id})
 	position, source := 0, "the client reported where it stopped"
 	timeout := time.NewTimer(stopWait)
@@ -651,12 +679,14 @@ func samplesPerRune(chunks []*speech.Chunk) float64 {
 
 // finish records a reply in the conversation as the caller heard it: whole
 // sentences that were played, the played part of a sentence that was cut,
-// and every tool the client was asked to run.
+// and every tool the client was asked to run. Of a text reply the caller got
+// all that was sent.
 func (s *Session) finish(r *reply, status, reason string, played int, source string) {
 	s.mu.Lock()
 	r.status, r.audible = status, false
 	played = max(0, min(played, r.audioSamples))
 	perRune := samplesPerRune(r.chunks)
+	written := r.settings.textOnly()
 	var items []Item
 	var generated, heardParts []string
 	tools := []string{}
@@ -675,6 +705,9 @@ func (s *Session) finish(r *reply, status, reason string, played int, source str
 		heard := speech.HeardText(chunks, played, offset, perRune)
 		offset += samples
 		text := strings.TrimSpace(current.text)
+		if written {
+			heard = speech.Heard{Text: text, Complete: current.finished}
+		}
 		if text != "" {
 			generated = append(generated, text)
 		}
@@ -690,6 +723,9 @@ func (s *Session) finish(r *reply, status, reason string, played int, source str
 		if content != "" {
 			heardParts = append(heardParts, content)
 			said := spokenItem(current.item, RoleAssistant, content, nil)
+			if written {
+				said.Content = []Content{{Type: ContentOutputText, Text: content}}
+			}
 			said.Status = whole
 			items = append(items, said)
 		}
@@ -719,7 +755,8 @@ func (s *Session) finish(r *reply, status, reason string, played int, source str
 		metrics.OnsetMS = &onset
 	}
 	metrics.TimingsMS, metrics.Speech = maps.Clone(r.timings), slices.Clone(r.speech)
-	response := &Response{ID: r.id, Object: responseObject, Status: status, Output: items, Judgment: r.judgment, Metrics: metrics}
+	response := &Response{ID: r.id, Object: responseObject, Status: status, Output: items, OutputModalities: r.settings.OutputModalities,
+		Judgment: r.judgment, Metrics: metrics}
 	switch {
 	case status == StatusCancelled:
 		response.StatusDetails = &StatusDetails{Type: status, Reason: reason}

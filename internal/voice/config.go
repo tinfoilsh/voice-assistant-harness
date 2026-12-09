@@ -74,11 +74,12 @@ var defaultVoices = map[string]string{
 
 func DefaultSettings() Settings {
 	return Settings{
-		Type:         SessionRealtime,
-		Instructions: DefaultInstructions,
-		Model:        DefaultModel,
-		Reasoning:    Reasoning{Effort: DefaultReasoningEffort},
-		Tools:        []Tool{},
+		Type:             SessionRealtime,
+		Instructions:     DefaultInstructions,
+		Model:            DefaultModel,
+		Reasoning:        Reasoning{Effort: DefaultReasoningEffort},
+		Tools:            []Tool{},
+		OutputModalities: []string{ModalityAudio},
 		Audio: Audio{
 			Input: AudioInput{
 				Format:        Format{Type: FormatPCM, Rate: InputSampleRate},
@@ -105,15 +106,45 @@ func parseUpdate(raw json.RawMessage) (*SettingsUpdate, error) {
 		return nil, nil
 	}
 	var update SettingsUpdate
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&update); err != nil {
-		if name, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
-			return nil, fmt.Errorf("the session has no setting %s", name)
-		}
-		return nil, errors.New("the session's settings could not be read")
+	if err := decodeSettings(raw, &update, "the session"); err != nil {
+		return nil, err
 	}
 	return &update, nil
+}
+
+// parseResponse reads what a response.create changes for its reply alone.
+func parseResponse(raw json.RawMessage) (*SettingsUpdate, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var update ResponseUpdate
+	if err := decodeSettings(raw, &update, "a response"); err != nil {
+		return nil, err
+	}
+	settings := &SettingsUpdate{Instructions: update.Instructions, Model: update.Model, Reasoning: update.Reasoning,
+		Tools: update.Tools, OutputModalities: update.OutputModalities}
+	if update.Audio != nil {
+		settings.Audio = &AudioUpdate{Output: update.Audio.Output}
+	}
+	return settings, nil
+}
+
+// decodeSettings reads the settings a client names for owner into update.
+func decodeSettings(raw json.RawMessage, update any, owner string) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(update); err != nil {
+		if name, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
+			return fmt.Errorf("%s has no setting %s", owner, name)
+		}
+		return fmt.Errorf("%s's settings could not be read", owner)
+	}
+	return nil
+}
+
+// textOnly reports that replies are text, with no audio.
+func (c Settings) textOnly() bool {
+	return slices.Contains(c.OutputModalities, ModalityText)
 }
 
 // with returns the settings an update makes, or why it is refused.
@@ -192,6 +223,13 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 			return c, err
 		}
 		c.Audio.Input.TurnDetection = detection
+	}
+	if u.OutputModalities != nil {
+		modalities := *u.OutputModalities
+		if len(modalities) != 1 || (modalities[0] != ModalityAudio && modalities[0] != ModalityText) {
+			return c, fmt.Errorf(`output_modalities must be ["%s"] or ["%s"]`, ModalityAudio, ModalityText)
+		}
+		c.OutputModalities = slices.Clone(modalities)
 	}
 	if u.MultipleSpeakers != nil {
 		c.MultipleSpeakers = *u.MultipleSpeakers

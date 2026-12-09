@@ -38,6 +38,9 @@ type stubUpstream struct {
 	// speechGate, when set, holds each sentence's audio back until it
 	// receives.
 	speechGate chan struct{}
+	// chatGate, when set, holds a model turn's words after the first back
+	// until it receives.
+	chatGate chan struct{}
 	// voices is the diarizer's answer for each stretch, in order; a stretch
 	// beyond them gets none.
 	voices      []Voices
@@ -117,11 +120,18 @@ func (u *stubUpstream) Chat(ctx context.Context, request ChatRequest, delta func
 	u.requests = append(u.requests, request)
 	turn := u.turns[0]
 	u.turns = u.turns[1:]
+	gate := u.chatGate
 	u.mu.Unlock()
 	if turn.reasoning != "" {
 		delta(ChatDelta{Reasoning: turn.reasoning})
 	}
-	for _, word := range strings.SplitAfter(turn.text, " ") {
+	for index, word := range strings.SplitAfter(turn.text, " ") {
+		if index == 1 && gate != nil {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
 		if ctx.Err() != nil {
 			return ChatResult{}, ctx.Err()
 		}
@@ -372,7 +382,8 @@ func TestSessionOpensWithItsSettings(t *testing.T) {
 	if settings.Type != SessionRealtime || detection == nil || *detection != (TurnDetection{Type: TurnSemantic, Eagerness: EagernessAuto}) ||
 		settings.Respond != RespondAlways || settings.Interruptions != InterruptionsAnySpeech || settings.MultipleSpeakers ||
 		settings.AssistantName != DefaultAssistantName || settings.Audio.Input.Format != (Format{FormatPCM, InputSampleRate}) ||
-		settings.Audio.Output.Format != (Format{FormatPCM, OutputSampleRate}) || settings.Audio.Output.Voice != defaultVoices[DefaultSpeechModel] {
+		settings.Audio.Output.Format != (Format{FormatPCM, OutputSampleRate}) || settings.Audio.Output.Voice != defaultVoices[DefaultSpeechModel] ||
+		!slices.Equal(settings.OutputModalities, []string{ModalityAudio}) {
 		t.Fatalf("settings %+v", settings)
 	}
 }
@@ -616,6 +627,91 @@ func TestOnRequestATurnIsAnsweredOnlyWhenTheClientAsks(t *testing.T) {
 	}
 }
 
+func TestTextReplyIsSentWholeAndNotSpoken(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "A written answer. In two sentences."}}}
+	c := newClient(t, up, `{"output_modalities":["text"]}`)
+	c.say(up, "Write it down")
+	done := c.next(ServerResponseDone, 1).Response
+	if done.Status != StatusCompleted || !done.Metrics.HeardAll || done.Metrics.TextHeard != "A written answer. In two sentences." ||
+		done.Metrics.AudioMS != 0 || done.Metrics.PositionSource != notPlayed {
+		t.Fatalf("reply %+v with %+v", done, done.Metrics)
+	}
+	want := Content{Type: ContentOutputText, Text: "A written answer. In two sentences."}
+	if output := done.Output; len(output) != 1 || output[0].Status != ItemCompleted || output[0].Content[0] != want {
+		t.Fatalf("output %+v", output)
+	}
+	whole := c.next(ServerWrittenDone, 1)
+	if whole.Text != want.Text || whole.ItemID != done.Output[0].ID || c.count(ServerWrittenDelta) == 0 {
+		t.Fatalf("text events %+v in %v", whole, c.types())
+	}
+	if len(up.spoken) != 0 || c.count(ServerTextDelta)+c.count(ServerAudioDelta)+c.count(ServerAudioDone) != 0 {
+		t.Fatalf("a text reply was spoken: %+v in %v", up.spoken, c.types())
+	}
+	if got := c.history(); !slices.Equal(got, []string{"user:Write it down", "assistant:A written answer. In two sentences."}) {
+		t.Fatalf("history %q", got)
+	}
+}
+
+func TestTextReplyThatIsStoppedKeepsWhatWasSent(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Only the start arrives."}}, chatGate: make(chan struct{})}
+	c := newClient(t, up, `{"output_modalities":["text"]}`)
+	c.typed("Go on")
+	response := c.next(ServerWrittenDelta, 1).ResponseID
+	c.send(ClientResponseCancel, ClientEvent{ResponseID: response})
+	done := c.next(ServerResponseDone, 1).Response
+	if done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonClientCancelled || done.Metrics.HeardAll {
+		t.Fatalf("reply %+v with %+v", done, done.Metrics)
+	}
+	want := Content{Type: ContentOutputText, Text: "Only..."}
+	if output := done.Output; len(output) != 1 || output[0].Status != ItemIncomplete || output[0].Content[0] != want {
+		t.Fatalf("output %+v", output)
+	}
+	if c.count(ServerOutputClear) != 0 {
+		t.Fatalf("a text reply's playback was stopped: %v", c.types())
+	}
+}
+
+func TestAResponseTakesSettingsOfItsOwn(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "They greeted each other."}, {text: "Hello again."}}}
+	c := newClient(t, up, "")
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputText, Text: "Hello"}}}})
+	for name, settings := range map[string]string{
+		"respond":           `{"respond":"always"}`,
+		"audio.input":       `{"audio":{"input":{"turn_detection":null}}}`,
+		"output_modalities": `{"output_modalities":[]}`,
+	} {
+		before := c.count(ServerError)
+		c.send(ClientResponseCreate, ClientEvent{Response: json.RawMessage(settings), EventID: name})
+		if refused := c.next(ServerError, before+1).Error; refused.Code != CodeInvalidSettings || refused.EventID != name {
+			t.Fatalf("refusal of %s: %+v", settings, refused)
+		}
+	}
+	if c.count(ServerResponseCreated) != 0 {
+		t.Fatalf("a refused response.create was answered: %v", c.types())
+	}
+
+	c.send(ClientResponseCreate, ClientEvent{Response: json.RawMessage(
+		`{"instructions":"Summarize.","model":"gpt-oss-120b","output_modalities":["text"],"tools":[]}`)})
+	if created := c.next(ServerResponseCreated, 1).Response; !slices.Equal(created.OutputModalities, []string{ModalityText}) {
+		t.Fatalf("the reply was announced as %+v", created)
+	}
+	if done := c.next(ServerResponseDone, 1).Response; done.Status != StatusCompleted || done.Output[0].Content[0].Type != ContentOutputText {
+		t.Fatalf("reply %+v", done)
+	}
+	c.typed("Hello again")
+	c.playAll(2)
+	summary, spoken := up.requests[0], up.requests[1]
+	if summary.Model != "gpt-oss-120b" || deref(summary.Messages[0].Content) != "Summarize." {
+		t.Fatalf("the reply with settings of its own asked %+v", summary)
+	}
+	if spoken.Model != DefaultModel || deref(spoken.Messages[0].Content) != DefaultInstructions || len(up.spoken) != 1 {
+		t.Fatalf("the next reply asked %+v and spoke %+v", spoken, up.spoken)
+	}
+	if c.count(ServerSessionUpdated) != 0 {
+		t.Fatalf("a response.create changed the session: %v", c.types())
+	}
+}
+
 func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Spoken by the other voice."}}}
 	c := newClient(t, up, "")
@@ -631,6 +727,7 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 		"interruptions ":      `{"audio":{"input":{"turn_detection":{"type":"semantic_vad","interrupt_response":false}}}}`,
 		"16000":               `{"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}}}}`,
 		"function":            `{"tools":[{"type":"function"}]}`,
+		"output_modalities":   `{"output_modalities":["audio","text"]}`,
 	} {
 		before := c.count(ServerError)
 		c.update(settings)

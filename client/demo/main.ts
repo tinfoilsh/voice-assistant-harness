@@ -5,6 +5,11 @@ const VOICES: Record<string, string[]> = {
   "voxtral-tts": ["neutral_female", "neutral_male", "casual_female", "casual_male", "cheerful_female"],
 };
 const THINKING = ["none", "low", "high", "xhigh", "max"];
+/** Chat models of the inference router; the last choice of the list asks for any other name. */
+const MODELS = ["deepseek-v4-1-flash", "glm-5-3", "kimi-k3-1-pro", "gemma4-31b", "gpt-oss-120b", "llama3-3-70b", "inkling-2-small"];
+/** The least thinking of the models that cannot switch it off. */
+const LEAST_THINKING: Record<string, string> = { "gpt-oss-120b": "low" };
+const leastThinking = (model: string) => LEAST_THINKING[model] ?? "none";
 const RETRY_SECONDS = [1, 2, 4, 8];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -160,6 +165,11 @@ function turnDetection(choice: string): TurnDetection | null {
 
 function showSettings(session: Session) {
   const { input, output } = session.audio;
+  const models = $<HTMLSelectElement>("sel-model");
+  const listed = MODELS.includes(session.model) ? MODELS : [...MODELS, session.model];
+  models.replaceChildren(...listed.map((model) => new Option(model, model)), new Option("other…", ""));
+  models.value = session.model;
+  $<HTMLSelectElement>("sel-output").value = session.output_modalities[0];
   $<HTMLSelectElement>("sel-tts").value = output.model;
   const voices = $<HTMLSelectElement>("sel-voice");
   voices.replaceChildren(...(VOICES[output.model] ?? [output.voice]).map((voice) => new Option(voice, voice)));
@@ -176,6 +186,8 @@ function showSettings(session: Session) {
   $("btn-respond").hidden = session.respond !== "on_request";
   $("btn-end-turn").hidden = input.turn_detection !== null;
   settings = {
+    model: session.model,
+    output_modalities: session.output_modalities,
     reasoning: session.reasoning,
     audio: { input: { turn_detection: input.turn_detection }, output: { model: output.model, voice: output.voice, speed: output.speed } },
     assistant_name: session.assistant_name,
@@ -321,12 +333,12 @@ function onEvent(event: ServerEvent) {
       spoken = undefined;
       const asked = turn && turnBubbles.get(turn.item);
       if (asked && event.response.judgment) addTag(asked, `answered${verdict(event.response.judgment)}`);
-      const output = assistant?.session.audio.output;
+      const output = event.response.output_modalities[0] === "text" ? undefined : assistant?.session.audio.output;
       replies.set(event.response.id, {
         id: event.response.id,
         origin: turn ? turn.speechEnd : at,
         fromSpeech: Boolean(turn),
-        voice: output ? output.model.replace("-tts", "") + (output.speed === 1 ? "" : ` ×${output.speed}`) : "",
+        voice: output ? output.model.replace("-tts", "") + (output.speed === 1 ? "" : ` ×${output.speed}`) : "text",
         generated: "",
         thinking: "",
         bubble: bubble("assistant", ""),
@@ -334,6 +346,7 @@ function onEvent(event: ServerEvent) {
       $<HTMLButtonElement>("btn-stop").disabled = false;
       break;
     }
+    case "response.output_text.delta":
     case "response.output_audio_transcript.delta": {
       const reply = replies.get(event.response_id);
       if (!reply) break;
@@ -394,7 +407,8 @@ function finish(reply: ReplyView, response: Response) {
       el.append(cut);
     }
     const how = metrics.heard_text_is_estimate ? "heard part estimated from playback time" : "heard part from completed sentences";
-    addTag(el, `${response.status}${reason ? ` (${reason})` : ""} after ${metrics.played_ms} of ${metrics.audio_ms} ms · `
+    if (response.output_modalities[0] === "text") addTag(el, `${response.status}${reason ? ` (${reason})` : ""} · text, kept as far as it was sent`);
+    else addTag(el, `${response.status}${reason ? ` (${reason})` : ""} after ${metrics.played_ms} of ${metrics.audio_ms} ms · `
       + (heard ? how : "nothing was played, so nothing is kept in the conversation") + " · struck-through text was not played");
   }
   const metric: Metric = {
@@ -589,6 +603,19 @@ $("btn-reset").onclick = async () => {
   await previous?.close();
   await connect();
 };
+$<HTMLSelectElement>("sel-model").onchange = (event) => {
+  const session = assistant?.session;
+  if (!session) return;
+  const model = picked(event) || window.prompt("Name of a chat model of the inference router")?.trim();
+  if (!model) {
+    showSettings(session);
+    return;
+  }
+  // Thinking follows the model's least unless it was set higher by hand.
+  const least = session.reasoning.effort === leastThinking(session.model);
+  choose(least ? { model, reasoning: { effort: leastThinking(model) } } : { model });
+};
+$<HTMLSelectElement>("sel-output").onchange = (event) => choose({ output_modalities: [picked(event)] as Session["output_modalities"] });
 $<HTMLSelectElement>("sel-tts").onchange = (event) => choose({ audio: { output: { model: picked(event) } } });
 $<HTMLSelectElement>("sel-voice").onchange = (event) => choose({ audio: { output: { voice: picked(event) } } });
 $<HTMLInputElement>("rng-speed").oninput = (event) => ($("speed-value").textContent = `${Number(picked(event)).toFixed(2)}×`);
@@ -616,7 +643,7 @@ $<HTMLFormElement>("form-text").onsubmit = async (event) => {
   }
   await assistant.unlockAudio();
   bubble("user", text);
-  assistant.sendText(text);
+  assistant.sendText(text, $<HTMLInputElement>("chk-typed-text").checked ? { output_modalities: ["text"] } : undefined);
   input.value = "";
 };
 $<HTMLInputElement>("inp-wav").onchange = async (event) => {

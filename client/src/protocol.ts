@@ -40,6 +40,8 @@ export interface Session {
   model: string;
   reasoning: { effort: string };
   tools: FunctionTool[];
+  /** What a reply is made of: audio with its transcript, or text alone. */
+  output_modalities: ["audio"] | ["text"];
   audio: {
     input: {
       format: AudioFormat;
@@ -78,7 +80,12 @@ type DeepPartial<T> = T extends (infer _)[] ? T : T extends object ? { [K in key
 /** Changes the settings it names. `turn_detection` is replaced as a whole. */
 export type SessionUpdate = DeepPartial<Session>;
 
-/** Words of a message: `text` when they were typed, `transcript` when they were spoken. */
+/** The settings a `response.create` changes for its reply alone. */
+export type ResponseUpdate = DeepPartial<Pick<Session, "instructions" | "model" | "reasoning" | "tools" | "output_modalities">> & {
+  audio?: { output?: Partial<Session["audio"]["output"]> };
+};
+
+/** Words of a message: `text` when they were typed or written, `transcript` when they were spoken. */
 export interface Content {
   type: "input_text" | "input_audio" | "output_text" | "output_audio";
   text?: string;
@@ -111,7 +118,7 @@ export type ClientEvent = { event_id?: string } & (
   /** A typed turn, the result of a function call, or an entry of an earlier conversation. */
   | { type: "conversation.item.create"; item: Item }
   | { type: "conversation.item.delete"; item_id: string }
-  | { type: "response.create" }
+  | { type: "response.create"; response?: ResponseUpdate }
   | { type: "response.cancel"; response_id?: string }
   /** The first sample of a reply was played. */
   | { type: "output_audio_buffer.started"; response_id: string }
@@ -166,6 +173,7 @@ export interface Response {
   status_details?: { type: string; reason?: "turn_detected" | "client_cancelled" | "max_output_tokens"; error?: ErrorDetail };
   /** The reply's items as the caller heard them. */
   output: Item[];
+  output_modalities: ["audio"] | ["text"];
   judgment?: Judgment;
   metrics?: Metrics;
 }
@@ -194,6 +202,9 @@ export type ServerEvent =
   | { type: "response.output_audio.delta"; response_id: string; item_id: string; delta: string }
   /** No more audio follows for the reply. */
   | { type: "response.output_audio.done"; response_id: string }
+  /** Words of a reply that is text only, then all the words of one of its items. */
+  | { type: "response.output_text.delta"; response_id: string; item_id: string; delta: string }
+  | { type: "response.output_text.done"; response_id: string; item_id: string; text: string }
   /** The model calls a function: answer with a `function_call_output` item. */
   | { type: "response.function_call_arguments.done"; response_id: string; item_id: string; call_id: string; name: string; arguments: string }
   | { type: "response.done"; response: Response }

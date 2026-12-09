@@ -2,7 +2,7 @@ import { Capture } from "./capture.js";
 import { VoiceConnection, type ConnectionOptions } from "./connection.js";
 import { decodePCM, encodePCM } from "./pcm.js";
 import { Player } from "./player.js";
-import { INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, type FunctionTool, type Item, type ServerEvent, type Session, type SessionUpdate } from "./protocol.js";
+import { INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, type FunctionTool, type Item, type ResponseUpdate, type ServerEvent, type Session, type SessionUpdate } from "./protocol.js";
 
 /** A function the model may call; it runs in the page. */
 export interface Tool {
@@ -139,17 +139,20 @@ export class VoiceAssistant {
     this.rest();
   }
 
-  /** Sends a typed turn and asks for its reply. */
-  sendText(text: string): void {
+  /** Sends a typed turn and asks for its reply, with the settings `response` names for that reply alone. */
+  sendText(text: string, response?: ResponseUpdate): void {
     this.connection.send(
       { type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } },
-      { type: "response.create" },
+      { type: "response.create", response },
     );
   }
 
-  /** Asks for a reply to the conversation so far: with `respond: "on_request"` nothing else starts one. */
-  respond(): void {
-    this.connection.send({ type: "response.create" });
+  /**
+   * Asks for a reply to the conversation so far: with `respond: "on_request"`
+   * nothing else starts one. `response` names settings for that reply alone.
+   */
+  respond(response?: ResponseUpdate): void {
+    this.connection.send({ type: "response.create", response });
   }
 
   /** Ends the caller's turn, for a session whose `turn_detection` is `null`. */
