@@ -60,6 +60,8 @@ const (
 	ServerTextDelta       = "response.output_audio_transcript.delta"
 	ServerAudioDelta      = "response.output_audio.delta"
 	ServerAudioDone       = "response.output_audio.done"
+	ServerWrittenDelta    = "response.output_text.delta"
+	ServerWrittenDone     = "response.output_text.done"
 	ServerFunctionCall    = "response.function_call_arguments.done"
 	ServerResponseDone    = "response.done"
 	ServerError           = "error"
@@ -69,6 +71,12 @@ const (
 	ServerResponseSkipped = "response.skipped"
 	ServerOutputClear     = "output_audio_buffer.clear"
 	ServerServiceStatus   = "service.status"
+)
+
+// What a reply is made of: audio with its transcript, or text alone.
+const (
+	ModalityAudio = "audio"
+	ModalityText  = "text"
 )
 
 // When the assistant answers a spoken turn.
@@ -187,6 +195,9 @@ type Settings struct {
 	// Tools are functions the client runs: it returns each call's result.
 	Tools []Tool `json:"tools"`
 	Audio Audio  `json:"audio"`
+	// OutputModalities holds ModalityAudio, or ModalityText for replies that
+	// are text with no audio.
+	OutputModalities []string `json:"output_modalities"`
 
 	// The settings below are not in the Realtime API.
 
@@ -271,6 +282,7 @@ type SettingsUpdate struct {
 	Model            *string          `json:"model"`
 	Reasoning        *ReasoningUpdate `json:"reasoning"`
 	Tools            *[]Tool          `json:"tools"`
+	OutputModalities *[]string        `json:"output_modalities"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
 	MultipleSpeakers *bool            `json:"multiple_speakers"`
@@ -306,6 +318,21 @@ type AudioOutputUpdate struct {
 	Speed  *float64 `json:"speed"`
 }
 
+// ResponseUpdate is the settings a response.create changes for its reply
+// alone.
+type ResponseUpdate struct {
+	Instructions     *string              `json:"instructions"`
+	Model            *string              `json:"model"`
+	Reasoning        *ReasoningUpdate     `json:"reasoning"`
+	Tools            *[]Tool              `json:"tools"`
+	OutputModalities *[]string            `json:"output_modalities"`
+	Audio            *ResponseAudioUpdate `json:"audio"`
+}
+
+type ResponseAudioUpdate struct {
+	Output *AudioOutputUpdate `json:"output"`
+}
+
 // Item is one entry of a conversation: something a person or the assistant
 // said, a function the assistant called, or what the function returned.
 type Item struct {
@@ -324,8 +351,8 @@ type Item struct {
 	Speakers []int `json:"speakers,omitempty"`
 }
 
-// Content is the words of a message: Text when they were typed, Transcript
-// when they were spoken.
+// Content is the words of a message: Text when they were typed or written,
+// Transcript when they were spoken.
 type Content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text,omitempty"`
@@ -345,6 +372,8 @@ type ClientEvent struct {
 	// conversation.item.create and conversation.item.delete.
 	Item   *Item  `json:"item,omitempty"`
 	ItemID string `json:"item_id,omitempty"`
+	// response.create: the settings of this reply alone, as a ResponseUpdate.
+	Response json.RawMessage `json:"response,omitempty"`
 	// The output_audio_buffer events name a reply and, once its audio is
 	// played or stopped, how much of it the caller heard.
 	ResponseID string `json:"response_id,omitempty"`
@@ -362,6 +391,8 @@ type ServerEvent struct {
 	// Delta is new words, or OutputSampleRate PCM in base64.
 	Delta      string `json:"delta,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
+	// response.output_text.done: all the words of a text reply's item.
+	Text string `json:"text,omitempty"`
 	// Speakers comes with a completed transcription.
 	Speakers []int `json:"speakers,omitempty"`
 	// Where speech started and stopped in the audio the client has sent.
@@ -396,7 +427,8 @@ type Response struct {
 	Status        string         `json:"status"`
 	StatusDetails *StatusDetails `json:"status_details,omitempty"`
 	// Output holds the reply's items as the caller heard them.
-	Output []Item `json:"output"`
+	Output           []Item   `json:"output"`
+	OutputModalities []string `json:"output_modalities"`
 	// The fields below are not in the Realtime API. Judgment is what the
 	// decision model found about the turn the reply answers.
 	Judgment *Judgment `json:"judgment,omitempty"`

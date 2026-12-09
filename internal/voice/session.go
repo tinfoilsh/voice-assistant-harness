@@ -167,15 +167,34 @@ func (s *Session) Handle(event ClientEvent) {
 	case ClientItemDelete:
 		s.deleteItem(event)
 	case ClientResponseCreate:
-		if !returned {
-			s.tasks.Go(func() { s.startReply(nil, false) })
-		}
+		s.respond(event, returned)
 	case ClientResponseCancel:
 		s.cancel(event)
 	case ClientOutputStarted, ClientOutputStopped, ClientOutputCleared:
 		s.playback(event)
 	default:
 		s.fail(CodeInvalidEvent, "unknown event type", event.EventID)
+	}
+}
+
+// respond gives the reply a client asks for, with the settings its event
+// changes for that reply alone. returned: the event follows a function's
+// output, whose reply goes on by itself.
+func (s *Session) respond(event ClientEvent, returned bool) {
+	update, err := parseResponse(event.Response)
+	var own *Settings
+	if err == nil && update != nil {
+		s.mu.Lock()
+		settings, refusal := s.settings.with(update)
+		s.mu.Unlock()
+		own, err = &settings, refusal
+	}
+	if err != nil {
+		s.fail(CodeInvalidSettings, err.Error(), event.EventID)
+		return
+	}
+	if !returned {
+		s.tasks.Go(func() { s.startReply(nil, false, own) })
 	}
 }
 
@@ -392,7 +411,7 @@ func (s *Session) finishTurn(t *turn) {
 		s.addItem(item)
 		return
 	}
-	s.startReply(&item, true)
+	s.startReply(&item, true, nil)
 }
 
 // addItem makes an item part of the conversation.

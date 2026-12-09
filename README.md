@@ -22,7 +22,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `input_audio_buffer.clear` | Drops the speech under way |
 | `conversation.item.create` | A typed turn, the output of a function call, or an item of an earlier conversation to go on from |
 | `conversation.item.delete` | Removes an item from the conversation |
-| `response.create` | Asks for a reply to the conversation so far |
+| `response.create` | Asks for a reply to the conversation so far; its `response` may name settings for that reply alone |
 | `response.cancel` | Stops the reply under way |
 | `output_audio_buffer.started`, `.stopped`, `.cleared` | The client's player began a reply, played all of it, or stopped it where the harness asked (`audio_end_ms`: how much of it was played) |
 
@@ -35,6 +35,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `conversation.item.done`, `conversation.item.deleted` | An item joined or left the conversation |
 | `response.created` | A reply is on its way |
 | `response.output_audio_transcript.delta`, `response.output_audio.delta`, `response.output_audio.done` | The reply's words and audio |
+| `response.output_text.delta`, `.done` | The words of a reply that is text only, then all of them |
 | `response.reasoning_text.delta` | The model's thinking, which is not spoken or kept |
 | `response.function_call_arguments.done` | The model calls one of the client's functions; the client answers with a `function_call_output` item and the reply goes on |
 | `response.done` | The reply ended; its `output` holds the items as the caller heard them |
@@ -48,9 +49,10 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | Setting | Default | |
 |---|---|---|
 | `instructions` | a short spoken-assistant prompt | The system prompt |
-| `model` | `deepseek-v4-1-flash` | The language model |
+| `model` | `deepseek-v4-1-flash` | The language model: any chat model of the router |
 | `reasoning.effort` | `none` | How much the model thinks before it answers |
 | `tools` | none | Functions the model may call: `{type: "function", name, description, parameters}`. The client runs them |
+| `output_modalities` | `["audio"]` | What a reply is made of: `["audio"]` is speech with its transcript, `["text"]` text with no audio |
 | `audio.input.transcription.model` | `voxtral-mini-4b-realtime` | The recognizer |
 | `audio.input.turn_detection` | `{type: "semantic_vad", eagerness: "auto"}` | How a turn's end is found, see below |
 | `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
@@ -63,6 +65,8 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 **Turn detection.** The harness runs a speech detector over the audio. With `semantic_vad`, a turn ends after a short silence (640 ms; 480 ms with `eagerness: "high"`, 960 ms with `"low"`), and a decision model then reads its words: a turn that does not sound finished is given until 1.5 s of silence (1 s, 2.5 s) to go on before it is answered. The reply is already being written meanwhile, so the wait for the verdict costs nothing when the turn was finished. With `server_vad` silence alone decides (`threshold`, `prefix_padding_ms`, `silence_duration_ms`). With `null` the client ends each turn.
 
+**Text replies.** With `output_modalities: ["text"]` nothing is spoken: the reply's words come as `response.output_text.delta` and it is done once the model is. It is kept in the conversation as far as it was sent, and a caller who talks while it is written stops it.
+
 **Answering.** With `respond: "when_addressed"` the decision model also judges whether a spoken turn is meant for the assistant: it is named, the turn follows up on its answer, or the request is one for an assistant. A turn that is not gets `response.skipped` and stays in the conversation as speech the assistant heard. Typed turns are always answered.
 
 **Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `intentional` the decision model reads the caller's words as the recognizer hears them, about a second behind the voice: a word of agreement or a remark to someone else leaves the reply playing and is kept in the conversation (`response.skipped` with `not_an_interruption`), so a reply stops a second or more after the interruption began. Speech that gets no verdict stops the reply after 3 s.
@@ -72,7 +76,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 ### Differences from the Realtime API
 
 - The transport is a Noise channel to an attested key, not TLS to a provider, and the credential travels inside it.
-- Replies are audio with a transcript; there are no text-only replies, no images, and no `response.create` overrides.
+- A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
 - Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
 - Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
