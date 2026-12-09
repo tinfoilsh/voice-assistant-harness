@@ -85,7 +85,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 ## Isolation
 
-The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, every network destination but port 443, new processes, and the means to inspect another process ([internal/confine](internal/confine)).
+The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, TCP connections to any port but 443, new processes, and the means to inspect or disturb another process ([internal/confine](internal/confine)). It keeps UDP, which name resolution needs: which hosts a worker reaches is the enclave's egress rule to decide, not the worker's confinement. All workers share the container's memory and its limit on threads.
 
 ## Development
 
