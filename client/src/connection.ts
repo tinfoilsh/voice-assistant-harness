@@ -8,6 +8,13 @@ const PROLOGUE = "tinfoil realtime session v1";
 const FRAME_BYTES = 65518;
 const FRAME_MORE = 0;
 const FRAME_LAST = 1;
+/**
+ * An event is padded with spaces to a multiple of this many bytes before it
+ * is sealed, so that the size of a message does not give away the length of
+ * what was typed or said.
+ */
+const PAD_BYTES = 256;
+const PAD_BYTE = 0x20;
 /** An X25519 public key in the form an attestation endorses it: this prefix, then the key. */
 const SPKI_PREFIX = "302a300506032b656e032100";
 const KEY_BYTES = 32;
@@ -180,7 +187,9 @@ export class VoiceConnection {
     const socket = this.socket;
     if (!socket || !this.transport || socket.readyState !== OPEN) throw new Error("the connection to the harness closed");
     if (socket.bufferedAmount > MAX_BUFFERED_BYTES) throw new Error("the network stopped taking the session's events");
-    const data = encoder.encode(JSON.stringify(event));
+    const text = encoder.encode(JSON.stringify(event));
+    const data = new Uint8Array(Math.ceil(text.length / PAD_BYTES) * PAD_BYTES).fill(PAD_BYTE);
+    data.set(text);
     for (let at = 0; ; at += FRAME_BYTES) {
       const last = at + FRAME_BYTES >= data.length;
       const frame = new Uint8Array(1 + Math.min(FRAME_BYTES, data.length - at));
