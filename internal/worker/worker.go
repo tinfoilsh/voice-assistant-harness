@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
 	"github.com/tinfoilsh/voice-assistant-harness/internal/confine"
 	"github.com/tinfoilsh/voice-assistant-harness/internal/link"
@@ -33,6 +35,11 @@ const (
 	// StartLimit is how long a caller has to open its session once its
 	// first message has come.
 	StartLimit = 10 * time.Second
+	// AuthorizeLimit is how long a session may run before a model service
+	// has taken its credential.
+	AuthorizeLimit = 15 * time.Second
+	// maxCredentialBytes bounds a credential.
+	maxCredentialBytes = 4096
 	// AttestLimit is how long verifying the inference router may take.
 	AttestLimit = time.Minute
 	// linkDescriptor is where a worker process finds its link to the front.
@@ -44,19 +51,21 @@ const (
 var (
 	errSlowCaller = errors.New("the client stopped reading")
 	errRefused    = errors.New("the model services refused the credential")
+	errUnproven   = errors.New("no model service took the credential in time")
+	errCredential = errors.New("the credential is not one a request can carry")
 	errPacket     = errors.New("unexpected packet from the front")
 )
 
 // Services gives the model services as one caller uses them. credential
-// returns the caller's current Authorization header, and refused is called
-// when a service turns it down.
-type Services func(credential func() string, refused func()) voice.Upstream
+// returns the caller's current Authorization header; accepted is called when
+// a service takes it, and refused when one turns it down.
+type Services func(credential func() string, accepted, refused func()) voice.Upstream
 
 // clientEvent is a caller's event with the part that only the worker reads.
 type clientEvent struct {
 	voice.ClientEvent
 	// Credential authorizes the caller with the model services. The first
-	// event carries one unless the caller's request did, and a later
+	// event carries one unless the caller's request did, and that of a later
 	// session.update replaces it.
 	Credential string `json:"credential,omitempty"`
 }
@@ -80,7 +89,7 @@ func Run(ctx context.Context, router string, public []byte) error {
 	if err := front.Send(link.Ready, nil); err != nil {
 		return err
 	}
-	return Serve(ctx, front, public, service.For)
+	return Serve(ctx, front, public, service.For, AuthorizeLimit)
 }
 
 // caller is the link as the transport of the caller's channel.
@@ -140,8 +149,10 @@ func (c *caller) exchange(peer []byte) ([]byte, error) {
 }
 
 // Serve runs one caller's session over the link and returns when it is over.
-// public is the enclave's key as the caller verified it.
-func Serve(ctx context.Context, front *link.Link, public []byte, services Services) error {
+// public is the enclave's key as the caller verified it. A session whose
+// credential no model service has taken within authorize is ended: until
+// then nothing shows that its caller may use the services.
+func Serve(ctx context.Context, front *link.Link, public []byte, services Services, authorize time.Duration) error {
 	defer front.Close()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
@@ -167,7 +178,9 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	if json.Unmarshal(data, &first) != nil || first.Type != voice.ClientSessionUpdate {
 		return refuse("the first event must be " + voice.ClientSessionUpdate)
 	}
-	from.accept(first.Credential)
+	if err := from.accept(first.Credential); err != nil {
+		return refuse(err.Error())
+	}
 	if from.credential.Load() == nil {
 		return refuse("the first event must carry a credential")
 	}
@@ -182,7 +195,9 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 			end(errSlowCaller)
 		}
 	}
-	model := services(func() string { return *from.credential.Load() }, func() { end(errRefused) })
+	unproven := time.AfterFunc(authorize, func() { end(errUnproven) })
+	defer unproven.Stop()
+	model := services(func() string { return *from.credential.Load() }, func() { unproven.Stop() }, func() { end(errRefused) })
 	session := voice.NewSession(ctx, model, emit)
 	if err := session.Start(first.Session); err != nil {
 		return refuse(err.Error())
@@ -203,9 +218,14 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 					Error: &voice.Error{Type: voice.ErrorInvalidRequest, Code: voice.CodeInvalidEvent, Message: "an event must be a JSON object"}})
 				continue
 			}
-			from.accept(event.Credential)
-			if event.Type == voice.ClientSessionUpdate && len(event.Session) == 0 {
-				continue
+			if event.Type == voice.ClientSessionUpdate {
+				if err := from.accept(event.Credential); err != nil {
+					end(err)
+					return
+				}
+				if len(event.Session) == 0 {
+					continue
+				}
 			}
 			session.Handle(event.ClientEvent)
 		}
@@ -219,7 +239,8 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 				}
 			}
 		case <-ctx.Done():
-			if reason := context.Cause(ctx); reason == errSlowCaller || reason == errRefused {
+			switch reason := context.Cause(ctx); reason {
+			case errSlowCaller, errRefused, errUnproven, errCredential:
 				return refuse(reason.Error())
 			}
 			return nil
@@ -227,11 +248,17 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	}
 }
 
-// accept takes a credential a caller sent in its channel.
-func (c *caller) accept(credential string) {
+// accept takes a credential a caller sent in its channel. One that no
+// request could carry as a header is refused: no service would ever answer
+// for it.
+func (c *caller) accept(credential string) error {
 	if credential == "" {
-		return
+		return nil
+	}
+	if len(credential) > maxCredentialBytes || !httpguts.ValidHeaderFieldValue(credential) {
+		return errCredential
 	}
 	header := bearer + credential
 	c.credential.Store(&header)
+	return nil
 }
