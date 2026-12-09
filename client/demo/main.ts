@@ -7,6 +7,9 @@ const VOICES: Record<string, string[]> = {
 const THINKING = ["none", "low", "high", "xhigh", "max"];
 /** Chat models of the inference router; the field takes any other name too. */
 const MODELS = ["deepseek-v4-1-flash", "glm-5-3", "kimi-k3-1-pro", "gemma4-31b", "gpt-oss-120b", "llama3-3-70b", "inkling-2-small"];
+/** The least thinking of the models that cannot switch it off. */
+const LEAST_THINKING: Record<string, string> = { "gpt-oss-120b": "low" };
+const leastThinking = (model: string) => LEAST_THINKING[model] ?? "none";
 const RETRY_SECONDS = [1, 2, 4, 8];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -598,7 +601,13 @@ $("btn-reset").onclick = async () => {
   await previous?.close();
   await connect();
 };
-$<HTMLInputElement>("inp-model").onchange = (event) => choose({ model: picked(event).trim() });
+$<HTMLInputElement>("inp-model").onchange = (event) => {
+  const model = picked(event).trim();
+  const session = assistant?.session;
+  // Thinking follows the model's least unless it was set higher by hand.
+  const least = session?.reasoning.effort === leastThinking(session?.model ?? "");
+  choose(least ? { model, reasoning: { effort: leastThinking(model) } } : { model });
+};
 $<HTMLSelectElement>("sel-output").onchange = (event) => choose({ output_modalities: [picked(event)] as Session["output_modalities"] });
 $<HTMLSelectElement>("sel-tts").onchange = (event) => choose({ audio: { output: { model: picked(event) } } });
 $<HTMLSelectElement>("sel-voice").onchange = (event) => choose({ audio: { output: { voice: picked(event) } } });

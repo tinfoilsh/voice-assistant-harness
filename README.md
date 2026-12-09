@@ -50,7 +50,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 |---|---|---|
 | `instructions` | a short spoken-assistant prompt | The system prompt |
 | `model` | `deepseek-v4-1-flash` | The language model: any chat model of the router |
-| `reasoning.effort` | `none` | How much the model thinks before it answers |
+| `reasoning.effort` | `none` | How much the model thinks before it answers, passed to the model as given: `gpt-oss-120b` refuses `none`. Empty leaves it to the model |
 | `tools` | none | Functions the model may call: `{type: "function", name, description, parameters}`. The client runs them |
 | `output_modalities` | `["audio"]` | What a reply is made of: `["audio"]` is speech with its transcript, `["text"]` text with no audio |
 | `audio.input.transcription.model` | `voxtral-mini-4b-realtime` | The recognizer |
