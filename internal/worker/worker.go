@@ -91,6 +91,9 @@ type caller struct {
 	once    sync.Once
 	// credential is the caller's Authorization header.
 	credential atomic.Pointer[string]
+	// opened is set by the channel's first message: from then on only the
+	// caller, inside its channel, changes the credential.
+	opened bool
 }
 
 func (c *caller) next() (byte, []byte, error) {
@@ -107,10 +110,11 @@ func (c *caller) ReadMessage(context.Context) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch kind {
-		case link.Message:
+		switch {
+		case kind == link.Message:
+			c.opened = true
 			return payload, nil
-		case link.Credential:
+		case kind == link.Credential && !c.opened:
 			header := string(payload)
 			c.credential.Store(&header)
 		default:

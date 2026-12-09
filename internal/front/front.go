@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -39,6 +40,8 @@ const (
 	retryAfter = 2 * time.Second
 
 	reasonBusy = "the service is running as many sessions as it can"
+
+	protocolHeader = "Sec-WebSocket-Protocol"
 )
 
 // Worker is a process that serves one caller.
@@ -114,6 +117,7 @@ func (f *Front) keep(ctx context.Context) {
 			case f.idle <- worker:
 				continue
 			case <-worker.Gone:
+				worker.Link.Close()
 				err = errors.New("the worker ended before it had a caller")
 			case <-ctx.Done():
 				worker.Stop()
@@ -149,9 +153,22 @@ func (f *Front) ready(limit time.Duration) (*Worker, error) {
 	worker.Link.SetReadDeadline(time.Time{})
 	if err != nil || kind != link.Ready {
 		worker.Stop()
+		worker.Link.Close()
 		return nil, errors.New("the worker did not become ready")
 	}
 	return worker, nil
+}
+
+// offers reports that a request names the channel's subprotocol.
+func offers(r *http.Request) bool {
+	for _, header := range r.Header.Values(protocolHeader) {
+		for name := range strings.SplitSeq(header, ",") {
+			if strings.TrimSpace(name) == channel.Subprotocol {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (f *Front) Handler() http.Handler {
@@ -162,6 +179,12 @@ func (f *Front) Handler() http.Handler {
 }
 
 func (f *Front) realtime(w http.ResponseWriter, r *http.Request) {
+	// A caller that cannot open the channel is turned away before it takes
+	// the place of one that can.
+	if !offers(r) {
+		http.Error(w, "the "+channel.Subprotocol+" subprotocol is required", http.StatusBadRequest)
+		return
+	}
 	select {
 	case f.slots <- struct{}{}:
 		defer func() { <-f.slots }()
@@ -176,10 +199,6 @@ func (f *Front) realtime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer socket.CloseNow()
-	if socket.Subprotocol() != channel.Subprotocol {
-		socket.Close(websocket.StatusPolicyViolation, "the "+channel.Subprotocol+" subprotocol is required")
-		return
-	}
 	socket.SetReadLimit(channel.MaxMessage)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -199,7 +218,9 @@ func (f *Front) realtime(w http.ResponseWriter, r *http.Request) {
 		slog.Info("session closed", "running", len(f.slots)-1, "seconds", int(time.Since(opened).Seconds()))
 	}()
 
+	// The request's credential goes to the worker and is kept nowhere here.
 	if authorization := r.Header.Get("Authorization"); authorization != "" {
+		r.Header.Del("Authorization")
 		if worker.Link.Send(link.Credential, []byte(authorization)) != nil {
 			return
 		}
