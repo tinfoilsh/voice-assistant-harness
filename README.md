@@ -10,7 +10,7 @@ A client opens the WebSocket at `/v1/voice/realtime` with the subprotocol `tinfo
 
 The events are named and shaped after [OpenAI's Realtime API](https://platform.openai.com/docs/api-reference/realtime) where the two do the same thing, so that a client written for one reads naturally for the other. It is not that API: [the differences](#differences-from-the-realtime-api) are listed below, and [internal/voice/protocol.go](internal/voice/protocol.go) defines every event and setting.
 
-The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
+The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
 
 Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client sends all of its microphone's audio, speech or not, as it is captured:
 
@@ -85,7 +85,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 ## Isolation
 
-The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, every network destination but port 443, new processes, and the means to inspect another process ([internal/confine](internal/confine)).
+The process that holds the callers' connections relays sealed messages and cannot open them. Each caller is served by a process of its own, which ends the channel, holds that caller's credential and conversation, and exits with the session. Before a worker reads anything from a caller it gives up the file system, TCP connections to any port but 443, new processes, and the means to inspect or disturb another process ([internal/confine](internal/confine)). It keeps UDP, which name resolution needs: which hosts a worker reaches is the enclave's egress rule to decide, not the worker's confinement. All workers share the container's memory and its limit on threads.
 
 ## Development
 

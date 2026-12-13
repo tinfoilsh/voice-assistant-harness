@@ -14,6 +14,7 @@ import (
 // then "the capital of Australia" from 3008 to 4512 ms.
 const (
 	clipFile        = "../vad/testdata/speech.s16le"
+	firstSpeechAt   = 320
 	firstSpeechEnd  = 1856
 	secondSpeechAt  = 3008
 	secondSpeechEnd = 4512
@@ -224,10 +225,13 @@ func TestWithInterruptionsOffTheMicrophoneIsIgnoredDuringAReply(t *testing.T) {
 		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
 		c.wait(ServerResponseDone, 1, response)
 
-		c.stream(clip(t, 0, firstSpeechEnd))
+		// Speech that starts as the reply ends is heard, without any of the
+		// audio from during the reply before it.
+		said := clip(t, firstSpeechAt, firstSpeechEnd)
+		c.stream(said)
 		c.playAll(2)
-		if c.count(ServerSpeechStarted) != 1 {
-			t.Fatalf("speech after the reply: %v", c.types())
+		if c.count(ServerSpeechStarted) != 1 || up.transcriber.appended-heard > len(said) {
+			t.Fatalf("speech after the reply: %d bytes heard of %d sent, %v", up.transcriber.appended-heard, len(said), c.types())
 		}
 	})
 }
