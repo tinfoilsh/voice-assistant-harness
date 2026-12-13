@@ -100,7 +100,7 @@ A harness outside an enclave has no attestation: its client is given the public 
 
 ## Deployment
 
-[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller and which is the only host the enclave may reach; `VOICE_MAX_SESSIONS` bounds the sessions served at once (384 by default). A session takes about nine threads, which `pids_limit` must leave room for: the front does not survive running out of them.
+[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller and which is the only host the enclave may reach; `VOICE_MAX_SESSIONS` bounds the sessions served at once (384 by default). A session takes about nine threads, which `pids_limit` must leave room for: the front does not survive running out of them. `VOICE_WORKER_IDS=unique` runs every worker under a user id of its own, so that the kernel as well keeps a worker from the other workers and from the process that holds the connections ([internal/spawn](internal/spawn)); the container then starts as root (`user` `0:0`) with `cap_add` of `SETUID`, `SETGID` and `KILL`, and only the process that starts workers keeps them.
 
 ```sh
 tinfoil container create voice --config tinfoil-config.json
