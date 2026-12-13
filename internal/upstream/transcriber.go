@@ -158,9 +158,11 @@ func (t *transcriber) connect(ctx context.Context, ready func()) string {
 		Subprotocols: []string{realtimeSubprotocol},
 	})
 	cancel()
+	if response != nil {
+		t.caller.answered(response)
+	}
 	if err != nil {
 		if response != nil {
-			t.caller.answered(response)
 			return fmt.Sprintf("the recognizer refused the connection: HTTP %d", response.StatusCode)
 		}
 		return "the recognizer could not be reached"

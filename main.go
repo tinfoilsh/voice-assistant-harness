@@ -35,7 +35,7 @@ const (
 	defaultAddr     = ":8443"
 	defaultRouter   = "inference.tinfoil.sh"
 	defaultKey      = "/run/tinfoil/keys/voice-session/private_key.pem"
-	defaultSessions = 64
+	defaultSessions = 384
 	defaultSpare    = 2
 	headerLimit     = 10 * time.Second
 	// workerCommand is the first argument of a worker process, followed by

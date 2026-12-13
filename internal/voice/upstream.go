@@ -22,6 +22,9 @@ type Upstream interface {
 	// Diarize opens a diarizer that lasts until it is closed. It calls state
 	// when its connection changes.
 	Diarize(ctx context.Context, state func(state, detail string)) Diarizer
+	// Warm gets the connection to the services ready when it has been idle
+	// for long enough to be closed, so that a turn's requests find it open.
+	Warm(ctx context.Context)
 }
 
 // Diarizer tells the speakers of a conversation apart, a stretch of speech
