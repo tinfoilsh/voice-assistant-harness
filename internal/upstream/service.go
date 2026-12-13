@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tinfoil "github.com/tinfoilsh/tinfoil-go"
@@ -23,6 +24,12 @@ const (
 	routerRepo = "tinfoilsh/confidential-model-router"
 	// errorDetailBytes bounds how much of a service's refusal is passed on.
 	errorDetailBytes = 300
+	// healthPath answers without a credential and without a model service.
+	healthPath = "/health"
+	// warmAfter is how long the connection may stay unused before a request
+	// may find it closed: the client closes it after 90 s.
+	warmAfter = time.Minute
+	warmLimit = 5 * time.Second
 )
 
 // Service is the inference router.
@@ -60,6 +67,28 @@ type caller struct {
 	credential func() string
 	accepted   func()
 	refused    func()
+	// used is when the connection last carried a request, in Unix
+	// nanoseconds.
+	used atomic.Int64
+}
+
+// Warm opens the connection again with a request that costs the router
+// nothing, when the connection was left unused for warmAfter.
+func (c *caller) Warm(ctx context.Context) {
+	if time.Since(time.Unix(0, c.used.Load())) < warmAfter {
+		return
+	}
+	c.used.Store(time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(ctx, warmLimit)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.service.base+healthPath, nil)
+	if err != nil {
+		return
+	}
+	if response, err := c.service.client.Do(request); err == nil {
+		io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+	}
 }
 
 // answered notes the status of a service's answer.
@@ -79,6 +108,7 @@ func (c *caller) post(ctx context.Context, path string, body io.Reader) (*http.R
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", c.credential())
+	c.used.Store(time.Now().UnixNano())
 	response, err := c.service.client.Do(request)
 	if err == nil {
 		c.answered(response)

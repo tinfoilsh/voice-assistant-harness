@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,6 +374,35 @@ func TestCredentialAServiceTakesIsReported(t *testing.T) {
 	case <-taken:
 	case <-time.After(testWait):
 		t.Fatal("the recognizer's connection did not report the credential as taken")
+	}
+}
+
+func TestWarmOpensAConnectionLeftUnused(t *testing.T) {
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == healthPath && r.Header.Get("Authorization") == "" {
+			asked.Add(1)
+		}
+	}))
+	t.Cleanup(server.Close)
+	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {}, func() {}).(*caller)
+
+	services.Warm(t.Context())
+	services.Warm(t.Context())
+	if asked.Load() != 1 {
+		t.Fatalf("a new connection was got ready %d times, want once", asked.Load())
+	}
+	// A request counts as use: nothing more is sent until the connection
+	// has been left alone for long enough to be closed.
+	services.Decide(t.Context(), voice.DecisionRequest{})
+	services.Warm(t.Context())
+	if asked.Load() != 1 {
+		t.Fatalf("a connection in use was got ready again")
+	}
+	services.used.Store(time.Now().Add(-2 * warmAfter).UnixNano())
+	services.Warm(t.Context())
+	if asked.Load() != 2 {
+		t.Fatalf("a connection left unused was not got ready")
 	}
 }
 
