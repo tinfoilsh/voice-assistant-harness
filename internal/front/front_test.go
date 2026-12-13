@@ -132,6 +132,10 @@ type harness struct {
 	// authorize is how long a session may run with a credential no service
 	// has taken.
 	authorize time.Duration
+	// links holds the front's end of each worker's link, in the order the
+	// workers were started.
+	mu    sync.Mutex
+	links []*link.Link
 }
 
 // newHarness serves callers with workers that run in the test's process.
@@ -169,6 +173,9 @@ func (h *harness) startWorker() (*Worker, error) {
 		return nil, err
 	}
 	gone := make(chan struct{})
+	h.mu.Lock()
+	h.links = append(h.links, near)
+	h.mu.Unlock()
 	h.starts.Add(1)
 	held := h.held.Load()
 	go func() {
@@ -418,14 +425,13 @@ func TestSessionWhoseCredentialNoServiceTakesEnds(t *testing.T) {
 
 func TestCallersTheFrontTurnsAway(t *testing.T) {
 	h := newHarness(t, 1)
-	socket, ctx, err := h.dial(nil)
-	if err != nil {
-		t.Fatal(err)
+	// A caller without the subprotocol is refused before it counts as a
+	// session, so it cannot keep another caller out.
+	for _, protocols := range [][]string{nil, {"another-protocol"}} {
+		if _, _, err := h.dial(nil, protocols...); err == nil || len(h.front.slots) != 0 {
+			t.Fatalf("a caller offering %q was accepted (%v), or took a place", protocols, err)
+		}
 	}
-	if _, _, err := socket.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
-		t.Fatalf("a caller without the subprotocol was answered %v", err)
-	}
-	h.awaitRunning(0)
 
 	c := h.open(nil)
 	if err := c.socket.Write(c.ctx, websocket.MessageText, []byte(`{"type":"text"}`)); err != nil {
@@ -437,6 +443,27 @@ func TestCallersTheFrontTurnsAway(t *testing.T) {
 	h.open(nil)
 	if _, _, err := h.dial(nil, channel.Subprotocol); err == nil {
 		t.Fatal("a caller beyond the limit was accepted")
+	}
+}
+
+func TestOnlyTheCallerChangesItsCredentialOnceItsChannelIsOpen(t *testing.T) {
+	h := newHarness(t, 4)
+	c := h.open(nil)
+	c.send(start(firstKey, byHand))
+	c.await(voice.ServerSessionCreated)
+	c.turn()
+	// What holds the front's end of the link cannot put another credential
+	// in the session: the worker ends it.
+	h.mu.Lock()
+	front := h.links[0]
+	h.mu.Unlock()
+	if err := front.Send(link.Credential, []byte("Bearer "+secondKey)); err != nil {
+		t.Fatal(err)
+	}
+	c.awaitClosed()
+	h.awaitRunning(0)
+	if used := h.services.used(); len(used) != 1 || used[0] != "Bearer "+firstKey {
+		t.Fatalf("credentials used upstream: %q", used)
 	}
 }
 
