@@ -99,6 +99,8 @@ func TestEventsCrossTheChannelWhole(t *testing.T) {
 	}
 	large := make([]byte, 3*channeltest.Piece+17)
 	rand.Read(large)
+	// An event does not end in the byte it is padded with.
+	large[len(large)-1] = '}'
 	for _, event := range [][]byte{[]byte(`{"type":"turn.end"}`), large, {}} {
 		for _, size := range []int{1000, channeltest.Piece} {
 			if err := p.caller.Write(p.ctx, event, size); err != nil {
@@ -114,6 +116,39 @@ func TestEventsCrossTheChannelWhole(t *testing.T) {
 		if got, err := p.caller.Read(p.ctx); err != nil || !bytes.Equal(got, event) {
 			t.Fatalf("an event of %d bytes came back as %d bytes: %v", len(event), len(got), err)
 		}
+	}
+}
+
+func TestMessageSizesDoNotFollowTheWords(t *testing.T) {
+	key := newKey(t)
+	p, err := connect(t, key, key.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[int]bool{}
+	for _, word := range []string{" a", " the", " Canberra", " appointment"} {
+		event := []byte(`{"type":"response.output_audio_transcript.delta","response_id":"resp_1","item_id":"item_2","delta":"` + word + `"}`)
+		if err := p.enclave.Write(p.ctx, event); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := p.caller.Read(p.ctx); err != nil || !bytes.Equal(got, event) {
+			t.Fatalf("the event arrived as %q: %v", got, err)
+		}
+		if len(p.caller.Sizes) != 1 {
+			t.Fatalf("the event took %d messages", len(p.caller.Sizes))
+		}
+		sizes[p.caller.Sizes[0]] = true
+	}
+	if len(sizes) != 1 {
+		t.Fatalf("words of different lengths gave messages of the sizes %v", sizes)
+	}
+	// An event keeps the spaces its JSON needs and loses only the padding.
+	event := []byte(`{"delta":"  "}`)
+	if err := p.enclave.Write(p.ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.caller.Read(p.ctx); err != nil || !bytes.Equal(got, event) {
+		t.Fatalf("the event arrived as %q: %v", got, err)
 	}
 }
 

@@ -3,6 +3,7 @@
 package channeltest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -25,6 +26,8 @@ const (
 type Caller struct {
 	transport     channel.Transport
 	send, receive *noise.CipherState
+	// Sizes holds the lengths of the messages of the event read last.
+	Sizes []int
 }
 
 // Call opens a channel to the enclave whose key is public.
@@ -77,21 +80,24 @@ func (c *Caller) Write(ctx context.Context, event []byte, size int) error {
 	return c.Send(ctx, Last, event)
 }
 
-// Read returns the next event.
+// Read returns the next event, without its padding. Sizes holds the lengths
+// of the messages that carried it.
 func (c *Caller) Read(ctx context.Context) ([]byte, error) {
 	var event []byte
+	c.Sizes = nil
 	for {
 		message, err := c.transport.ReadMessage(ctx)
 		if err != nil {
 			return nil, err
 		}
+		c.Sizes = append(c.Sizes, len(message))
 		frame, err := c.receive.Decrypt(nil, nil, message)
 		if err != nil {
 			return nil, err
 		}
 		event = append(event, frame[1:]...)
 		if frame[0] == Last {
-			return event, nil
+			return bytes.TrimRight(event, " "), nil
 		}
 	}
 }
