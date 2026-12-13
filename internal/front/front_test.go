@@ -23,10 +23,12 @@ import (
 )
 
 const (
-	testWait    = 5 * time.Second
-	firstKey    = "first"
-	secondKey   = "second"
-	refusedKey  = "refused"
+	testWait   = 5 * time.Second
+	firstKey   = "first"
+	secondKey  = "second"
+	refusedKey = "refused"
+	// unheardKey is a credential no service answers for.
+	unheardKey  = "unheard"
 	heardWords  = "what was said"
 	replyWords  = "A short answer."
 	replyPCMLen = 4800
@@ -39,8 +41,8 @@ type services struct {
 	credentials []string
 }
 
-func (s *services) upstream(credential func() string, refused func()) voice.Upstream {
-	return &stub{services: s, credential: credential, refused: refused}
+func (s *services) upstream(credential func() string, accepted, refused func()) voice.Upstream {
+	return &stub{services: s, credential: credential, accepted: accepted, refused: refused}
 }
 
 func (s *services) used() []string {
@@ -52,10 +54,14 @@ func (s *services) used() []string {
 type stub struct {
 	services   *services
 	credential func() string
+	accepted   func()
 	refused    func()
 }
 
 func (u *stub) Transcribe(ctx context.Context, model string, partial func(string), state func(string, string)) voice.Transcriber {
+	if credential := u.credential(); credential != "Bearer "+unheardKey && credential != "Bearer "+refusedKey {
+		u.accepted()
+	}
 	return &stubTranscriber{}
 }
 
@@ -123,6 +129,9 @@ type harness struct {
 	// is closed.
 	starts atomic.Int32
 	held   atomic.Pointer[chan struct{}]
+	// authorize is how long a session may run with a credential no service
+	// has taken.
+	authorize time.Duration
 	// links holds the front's end of each worker's link, in the order the
 	// workers were started.
 	mu    sync.Mutex
@@ -132,11 +141,18 @@ type harness struct {
 // newHarness serves callers with workers that run in the test's process.
 func newHarness(t *testing.T, limit int) *harness {
 	t.Helper()
+	return newHarnessWithin(t, limit, worker.AuthorizeLimit)
+}
+
+// newHarnessWithin is newHarness with sessions that end unless a service has
+// taken their credential within authorize.
+func newHarnessWithin(t *testing.T, limit int, authorize time.Duration) *harness {
+	t.Helper()
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, key: key, services: &services{}}
+	h := &harness{t: t, key: key, services: &services{}, authorize: authorize}
 	h.front = New(key, h.startWorker, limit, 1)
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
@@ -168,7 +184,7 @@ func (h *harness) startWorker() (*Worker, error) {
 			<-*held
 		}
 		if far.Send(link.Ready, nil) == nil {
-			worker.Serve(context.Background(), far, h.key.PublicKey().Bytes(), h.services.upstream)
+			worker.Serve(context.Background(), far, h.key.PublicKey().Bytes(), h.services.upstream, h.authorize)
 		}
 	}()
 	return &Worker{Link: near, Stop: func() { far.Close() }, Gone: gone}, nil
@@ -346,10 +362,11 @@ func TestCredentialOfTheRequestServesACallerWithoutOne(t *testing.T) {
 func TestSessionsThatMayNotStart(t *testing.T) {
 	h := newHarness(t, 4)
 	for name, first := range map[string]any{
-		"no credential":          start("", ""),
-		"another first event":    voice.ClientEvent{Type: voice.ClientResponseCreate},
-		"a setting out of range": start(firstKey, `{"audio":{"output":{"speed":9}}}`),
-		"a setting it has not":   start(firstKey, `{"gate":true}`),
+		"no credential":                     start("", ""),
+		"a credential no request can carry": start("first\nline", ""),
+		"another first event":               voice.ClientEvent{Type: voice.ClientResponseCreate},
+		"a setting out of range":            start(firstKey, `{"audio":{"output":{"speed":9}}}`),
+		"a setting it has not":              start(firstKey, `{"gate":true}`),
 	} {
 		c := h.open(nil)
 		c.send(first)
@@ -374,6 +391,33 @@ func TestRefusedCredentialEndsTheSession(t *testing.T) {
 		if closing.Error.Code == voice.CodeSessionEnded {
 			break
 		}
+	}
+	c.awaitClosed()
+	h.awaitRunning(0)
+}
+
+func TestSessionWhoseCredentialNoServiceTakesEnds(t *testing.T) {
+	h := newHarnessWithin(t, 4, 200*time.Millisecond)
+	c := h.open(nil)
+	c.send(start(unheardKey, ""))
+	c.await(voice.ServerSessionCreated)
+	if closing := c.await(voice.ServerError); closing.Error.Code != voice.CodeSessionEnded {
+		t.Fatalf("the session ended with %+v", closing.Error)
+	}
+	c.awaitClosed()
+	h.awaitRunning(0)
+
+	// A session whose credential was taken stays, and ends when its caller
+	// replaces the credential by one no request can carry.
+	c = h.open(nil)
+	c.send(start(firstKey, ""))
+	c.await(voice.ServerSessionCreated)
+	time.Sleep(2 * h.authorize)
+	c.typed("Hello")
+	c.await(voice.ServerResponseDone)
+	c.send(start("first\nline", ""))
+	if closing := c.await(voice.ServerError); closing.Error.Code != voice.CodeSessionEnded {
+		t.Fatalf("the session ended with %+v", closing.Error)
 	}
 	c.awaitClosed()
 	h.awaitRunning(0)

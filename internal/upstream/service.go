@@ -49,21 +49,26 @@ func Unverified(base string, client *http.Client) *Service {
 
 // For returns the model services as one caller uses them. credential gives
 // the caller's current Authorization header, which is sent with every request
-// and kept nowhere else. refused is called when a service turns it down.
-func (s *Service) For(credential func() string, refused func()) voice.Upstream {
-	return &caller{service: s, credential: credential, refused: refused}
+// and kept nowhere else. accepted is called when a service takes it, and
+// refused when one turns it down.
+func (s *Service) For(credential func() string, accepted, refused func()) voice.Upstream {
+	return &caller{service: s, credential: credential, accepted: accepted, refused: refused}
 }
 
 type caller struct {
 	service    *Service
 	credential func() string
+	accepted   func()
 	refused    func()
 }
 
 // answered notes the status of a service's answer.
 func (c *caller) answered(response *http.Response) {
-	if response.StatusCode == http.StatusUnauthorized {
+	switch {
+	case response.StatusCode == http.StatusUnauthorized:
 		c.refused()
+	case response.StatusCode < http.StatusMultipleChoices:
+		c.accepted()
 	}
 }
 
