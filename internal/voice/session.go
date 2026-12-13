@@ -104,12 +104,14 @@ func (s *Session) Start(initial []byte) error {
 	if err != nil {
 		return err
 	}
-	if settings.MultipleSpeakers {
-		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
-	}
 	s.settings = settings
 	s.listen(settings.Audio.Input.TurnDetection)
 	s.emit(ServerEvent{Type: ServerSessionCreated, Session: &settings})
+	// The services are started once the session is announced: each reports
+	// its state to the client, which expects session.created first.
+	if settings.MultipleSpeakers {
+		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+	}
 	s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	return nil
 }

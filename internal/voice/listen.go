@@ -148,7 +148,6 @@ func (s *Session) heard(probability float32, window []byte) {
 		// Half-duplex: the microphone is ignored while a reply is played,
 		// for speakers without echo cancellation.
 		s.dropSpeech()
-		hear.remember(window)
 		return
 	}
 	events := hear.points.feed(probability)
@@ -212,14 +211,14 @@ func (hear *ear) remember(window []byte) {
 	}
 }
 
-// dropSpeech abandons the speech under way, as a sound that was not speech.
-// Session.hearing is held.
+// dropSpeech abandons the speech under way, as a sound that was not speech,
+// with the audio kept from before it. Session.hearing is held.
 func (s *Session) dropSpeech() {
 	hear := &s.ear
-	if hear.sending {
-		hear.sending = false
-		s.endSegment(false)
-	}
+	hear.sending = false
+	// With turn detection off a segment is open without the ear sending it.
+	s.endSegment(false)
+	hear.padding = nil
 	s.mu.Lock()
 	var over *reply
 	if s.turn != nil {

@@ -25,10 +25,21 @@ const (
 )
 
 // refused are the system calls that reach other processes, start programs,
-// change what the process may see, or serve connections.
+// change what the process may see, or serve connections. The front and the
+// other workers run as the same user, so the calls that act on another
+// process of one's own user are among them, as are the kinds of memory that
+// outlive a process or are counted against none.
 var refused = []string{
 	"ptrace", "process_vm_readv", "process_vm_writev", "process_madvise", "kcmp",
 	"pidfd_open", "pidfd_getfd", "pidfd_send_signal",
+	"setpriority", "sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr",
+	"ioprio_set", "migrate_pages", "move_pages",
+	"shmget", "shmat", "shmdt", "shmctl", "msgget", "msgsnd", "msgrcv", "msgctl",
+	"semget", "semop", "semtimedop", "semctl",
+	"mq_open", "mq_unlink", "mq_timedsend", "mq_timedreceive", "mq_notify", "mq_getsetattr",
+	"inotify_init", "inotify_init1", "inotify_add_watch", "fanotify_init", "fanotify_mark",
+	"chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
+	"utime", "utimes", "utimensat", "futimesat",
 	"execve", "execveat", "fork", "vfork", "setsid", "setpgid",
 	"setns", "unshare", "mount", "umount2", "pivot_root", "chroot",
 	"open_tree", "move_mount", "fsopen", "fsmount", "fsconfig", "mount_setattr",
@@ -39,10 +50,31 @@ var refused = []string{
 	"listen", "accept", "accept4", "socketpair",
 }
 
+// lastClock is the highest of the clocks that are not another process's or
+// thread's processor time.
+const lastClock = unix.CLOCK_TAI
+
 // refusedWhen are system calls refused for some arguments: clone unless it
-// starts a thread, and socket unless it is an Internet socket.
+// starts a thread; socket unless it is an Internet socket for TCP or UDP;
+// the limits of a process other than this one; a send that opens a TCP
+// connection, which the rule for connections does not see; and the clock of
+// another process's processor time.
 var refusedWhen = []seccomp.NameWithConditions{
 	{Name: "clone", Conditions: seccomp.ArgumentConditions{{Argument: 0, Operation: seccomp.BitsNotSet, Value: unix.CLONE_THREAD}}},
+	{Name: "prlimit64", Conditions: seccomp.ArgumentConditions{{Argument: 0, Operation: seccomp.NotEqual, Value: 0}}},
+	{Name: "sendto", Conditions: seccomp.ArgumentConditions{{Argument: 3, Operation: seccomp.BitsSet, Value: unix.MSG_FASTOPEN}}},
+	{Name: "sendmsg", Conditions: seccomp.ArgumentConditions{{Argument: 2, Operation: seccomp.BitsSet, Value: unix.MSG_FASTOPEN}}},
+	{Name: "sendmmsg", Conditions: seccomp.ArgumentConditions{{Argument: 3, Operation: seccomp.BitsSet, Value: unix.MSG_FASTOPEN}}},
+	{Name: "clock_gettime", Conditions: seccomp.ArgumentConditions{{Argument: 0, Operation: seccomp.GreaterThan, Value: lastClock}}},
+	{Name: "socket", Conditions: seccomp.ArgumentConditions{
+		{Argument: 2, Operation: seccomp.GreaterThan, Value: 0},
+		{Argument: 2, Operation: seccomp.LessThan, Value: unix.IPPROTO_TCP},
+	}},
+	{Name: "socket", Conditions: seccomp.ArgumentConditions{
+		{Argument: 2, Operation: seccomp.GreaterThan, Value: unix.IPPROTO_TCP},
+		{Argument: 2, Operation: seccomp.LessThan, Value: unix.IPPROTO_UDP},
+	}},
+	{Name: "socket", Conditions: seccomp.ArgumentConditions{{Argument: 2, Operation: seccomp.GreaterThan, Value: unix.IPPROTO_UDP}}},
 	{Name: "socket", Conditions: seccomp.ArgumentConditions{{Argument: 0, Operation: seccomp.LessThan, Value: unix.AF_INET}}},
 	{Name: "socket", Conditions: seccomp.ArgumentConditions{{Argument: 0, Operation: seccomp.GreaterThan, Value: unix.AF_INET6}}},
 	{Name: "socket", Conditions: seccomp.ArgumentConditions{

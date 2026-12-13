@@ -177,9 +177,11 @@ func (d *diarizer) connect(ctx context.Context, ready func()) string {
 		HTTPHeader: http.Header{"Authorization": {d.caller.credential()}},
 	})
 	cancel()
+	if response != nil {
+		d.caller.answered(response)
+	}
 	if err != nil {
 		if response != nil {
-			d.caller.answered(response)
 			return fmt.Sprintf("the diarizer refused the connection: HTTP %d", response.StatusCode)
 		}
 		return "the diarizer could not be reached"

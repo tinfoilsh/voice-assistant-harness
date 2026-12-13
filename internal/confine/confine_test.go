@@ -24,6 +24,9 @@ const (
 	probeEnv = "CONFINE_PROBE"
 	// scopedABI is the first Landlock version that scopes signals.
 	scopedABI = 6
+	// processClock is the kind of clock that counts a process's processor
+	// time, in the clock id the kernel makes of a process id.
+	processClock = 2
 )
 
 // findings is what a confined process found it could do.
@@ -85,6 +88,26 @@ func probe(target string) {
 	_, err = unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_ANON|unix.MAP_PRIVATE)
 	try("map memory to write and run", err)
 
+	// The parent runs as the same user, as the front and the other workers
+	// do in the enclave.
+	var limit unix.Rlimit
+	try("read another process's limits", unix.Prlimit(parent, unix.RLIMIT_NOFILE, nil, &limit))
+	try("lower another process's limits", unix.Prlimit(parent, unix.RLIMIT_CPU, &unix.Rlimit{Cur: unix.RLIM_INFINITY, Max: unix.RLIM_INFINITY}, nil))
+	try("lower another process's priority", unix.Setpriority(unix.PRIO_PROCESS, parent, 0))
+	var everywhere unix.CPUSet
+	unix.SchedGetaffinity(0, &everywhere)
+	try("move another process between processors", unix.SchedSetaffinity(parent, &everywhere))
+	var spent unix.Timespec
+	try("read another process's processor time", unix.ClockGettime(int32(^parent<<3|processClock), &spent))
+	_, err = unix.SysvShmGet(unix.IPC_PRIVATE, 4096, unix.IPC_CREAT|0o600)
+	try("keep memory that outlives it", err)
+	_, err = unix.InotifyInit1(0)
+	try("watch files", err)
+	try("change a file's mode", os.Chmod(secret, 0o600))
+	_, err = unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, unix.IPPROTO_ICMP)
+	try("open an ICMP socket", err)
+	try("connect to another port with a send", fastOpen(listener))
+
 	// A worker still runs on many threads and still reaches the services'
 	// port: nothing listens there in a test, which is not a refusal.
 	var threads sync.WaitGroup
@@ -98,7 +121,33 @@ func probe(target string) {
 	if _, err := os.ReadFile("/etc/hosts"); err != nil {
 		found.Kept["read the name resolution settings"] = err.Error()
 	}
+	if resolver, err := net.Dial("udp", "127.0.0.1:53"); err != nil {
+		found.Kept["send to a name resolver"] = err.Error()
+	} else if _, err := resolver.Write([]byte("x")); err != nil {
+		found.Kept["send to a name resolver"] = err.Error()
+	}
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &limit); err != nil || limit.Cur != maxFiles {
+		found.Kept["read its own limits"] = fmt.Sprintf("%d files: %v", limit.Cur, err)
+	}
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &spent); err != nil {
+		found.Kept["read its own processor time"] = err.Error()
+	}
 	json.NewEncoder(os.Stdout).Encode(found)
+}
+
+// fastOpen sends to a TCP address without connecting first, which opens the
+// connection in the same call.
+func fastOpen(address string) error {
+	to, err := net.ResolveTCPAddr("tcp4", address)
+	if err != nil {
+		return nil
+	}
+	socket, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(socket)
+	return unix.Sendto(socket, []byte("x"), unix.MSG_FASTOPEN, &unix.SockaddrInet4{Port: to.Port, Addr: [4]byte(to.IP.To4())})
 }
 
 func TestWorkerReachesNothingOfAnotherCaller(t *testing.T) {

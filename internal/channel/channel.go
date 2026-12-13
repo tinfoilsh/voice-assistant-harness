@@ -5,7 +5,9 @@
 //
 // The protocol is the tinfoil-noise-v1 WebSocket subprotocol:
 // Noise_NK_25519_ChaChaPoly_BLAKE2s, then transport messages that each hold a
-// flag byte (0: more follows, 1: last) and a piece of one event.
+// flag byte (0: more follows, 1: last) and a piece of one event. An event is
+// JSON, padded with spaces so that the size of a message does not give away
+// the length of a word in it.
 package channel
 
 import (
@@ -16,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/flynn/noise"
@@ -32,6 +35,9 @@ const (
 	frameBytes = noise.MaxMsgLen - 1 - tagBytes
 	frameMore  = 0
 	frameLast  = 1
+	// An event is padded to a multiple of padBlock bytes with padByte.
+	padBlock = 256
+	padByte  = ' '
 )
 
 // ErrMessage reports a message that is no part of the channel.
@@ -132,7 +138,7 @@ func Accept(ctx context.Context, transport Transport, static Static, limit int) 
 	return &Conn{transport: transport, send: send, receive: receive, limit: limit}, nil
 }
 
-// Read returns the next event.
+// Read returns the next event, without its padding.
 func (c *Conn) Read(ctx context.Context) ([]byte, error) {
 	var event []byte
 	for {
@@ -149,13 +155,21 @@ func (c *Conn) Read(ctx context.Context) ([]byte, error) {
 		}
 		event = append(event, frame[1:]...)
 		if frame[0] == frameLast {
-			return event, nil
+			return bytes.TrimRight(event, string(padByte)), nil
 		}
 	}
 }
 
-// Write sends one event in as many transport messages as it needs.
+// padded returns event with the padding that brings it to a whole number of
+// blocks.
+func padded(event []byte) []byte {
+	short := (padBlock - len(event)%padBlock) % padBlock
+	return append(slices.Clip(event), bytes.Repeat([]byte{padByte}, short)...)
+}
+
+// Write sends one event, padded, in as many transport messages as it needs.
 func (c *Conn) Write(ctx context.Context, event []byte) error {
+	event = padded(event)
 	c.writing.Lock()
 	defer c.writing.Unlock()
 	for {

@@ -36,7 +36,7 @@ func standIn(t *testing.T, handler http.HandlerFunc) voice.Upstream {
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {})
+	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {}, func() {})
 }
 
 func TestChatCollectsTextThinkingAndToolCalls(t *testing.T) {
@@ -361,6 +361,22 @@ func TestTranscriberBoundsQueuedAudio(t *testing.T) {
 	}
 }
 
+func TestCredentialAServiceTakesIsReported(t *testing.T) {
+	service := &recognizer{}
+	server := httptest.NewServer(http.HandlerFunc(service.serve))
+	t.Cleanup(server.Close)
+	taken := make(chan struct{}, 8)
+	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential },
+		func() { taken <- struct{}{} }, func() { t.Error("a credential the service took was reported as refused") })
+	transcriber := services.Transcribe(t.Context(), "voxtral-mini-4b-realtime", func(string) {}, func(string, string) {})
+	defer transcriber.Close()
+	select {
+	case <-taken:
+	case <-time.After(testWait):
+		t.Fatal("the recognizer's connection did not report the credential as taken")
+	}
+}
+
 func TestWarmOpensAConnectionLeftUnused(t *testing.T) {
 	var asked atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -369,7 +385,7 @@ func TestWarmOpensAConnectionLeftUnused(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {}).(*caller)
+	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {}, func() {}).(*caller)
 
 	services.Warm(t.Context())
 	services.Warm(t.Context())
@@ -396,7 +412,8 @@ func TestRefusedCredentialIsReported(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	refusals := make(chan struct{}, 8)
-	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() { refusals <- struct{}{} })
+	services := Unverified(server.URL, server.Client()).For(func() string { return testCredential },
+		func() { t.Error("a refused credential was reported as taken") }, func() { refusals <- struct{}{} })
 
 	if _, err := services.Chat(t.Context(), voice.ChatRequest{Model: "gpt-oss-120b"}, func(voice.ChatDelta) {}); err == nil {
 		t.Fatal("a refused chat returned no error")
@@ -527,7 +544,7 @@ func listening(t *testing.T, service *listener) voice.Upstream {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.serve))
 	t.Cleanup(server.Close)
-	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {})
+	return Unverified(server.URL, server.Client()).For(func() string { return testCredential }, func() {}, func() {})
 }
 
 // voiced is PCM in which a speaker talks for some hundredths of a second.
