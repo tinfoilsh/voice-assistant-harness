@@ -14,6 +14,7 @@ import (
 // then "the capital of Australia" from 3008 to 4512 ms.
 const (
 	clipFile        = "../vad/testdata/speech.s16le"
+	firstSpeechAt   = 320
 	firstSpeechEnd  = 1856
 	secondSpeechAt  = 3008
 	secondSpeechEnd = 4512
@@ -53,6 +54,10 @@ func TestSpeechInTheAudioBecomesTurns(t *testing.T) {
 		time.Sleep(2 * time.Second)
 
 		first, second := c.next(ServerSpeechStarted, 1), c.next(ServerSpeechStarted, 2)
+		// The connection to the services is got ready while the caller talks.
+		if up.warmed != 2 {
+			t.Fatalf("the connection was got ready %d times for two stretches of speech", up.warmed)
+		}
 		// A turn's audio starts with what came just before its speech.
 		if !near(first.AudioStartMS, 0) || !near(second.AudioStartMS, secondSpeechAt-int(prefixPadding.Milliseconds())) || first.ItemID == second.ItemID {
 			t.Fatalf("speech started at %d ms in %q and at %d ms in %q", *first.AudioStartMS, first.ItemID, *second.AudioStartMS, second.ItemID)
@@ -224,10 +229,13 @@ func TestWithInterruptionsOffTheMicrophoneIsIgnoredDuringAReply(t *testing.T) {
 		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
 		c.wait(ServerResponseDone, 1, response)
 
-		c.stream(clip(t, 0, firstSpeechEnd))
+		// Speech that starts as the reply ends is heard, without any of the
+		// audio from during the reply before it.
+		said := clip(t, firstSpeechAt, firstSpeechEnd)
+		c.stream(said)
 		c.playAll(2)
-		if c.count(ServerSpeechStarted) != 1 {
-			t.Fatalf("speech after the reply: %v", c.types())
+		if c.count(ServerSpeechStarted) != 1 || up.transcriber.appended-heard > len(said) {
+			t.Fatalf("speech after the reply: %d bytes heard of %d sent, %v", up.transcriber.appended-heard, len(said), c.types())
 		}
 	})
 }

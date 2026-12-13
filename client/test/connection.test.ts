@@ -9,7 +9,7 @@ const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
 const FRAME_BYTES = 65518;
 const CREATED = { type: "session.created", session: { assistant_name: "Kevin" } };
 
-type Received = { type: string; credential?: string; session?: unknown; audio?: string };
+type Received = { type: string; credential?: string; session?: unknown; audio?: string; item?: unknown };
 
 /** Stands in for the enclave: the answering end of the channel over a socket in memory. */
 class Enclave {
@@ -137,6 +137,22 @@ describe("VoiceConnection", () => {
     enclave.emit({ type: "response.output_audio.done", response_id: "resp_1" });
     expect(events.slice(1).map((event) => event.type)).toEqual(["response.output_audio.delta", "response.output_audio.done"]);
     expect((events[1] as { delta: string }).delta).toBe(audio);
+  });
+
+  it("seals events of different lengths in messages of one size", async () => {
+    const enclave = new Enclave();
+    const { connection } = await open(enclave);
+    const sent = enclave.wire.length;
+    const typed = ["Hi", "What is the capital of Australia, and how many people live there?"].map((text) => ({
+      type: "conversation.item.create" as const,
+      item: { type: "message" as const, role: "user" as const, content: [{ type: "input_text" as const, text }] },
+    }));
+    connection.send(...typed);
+    await settle();
+    expect(enclave.received.slice(1)).toEqual(typed);
+    const sizes = enclave.wire.slice(sent).map((message) => message.length);
+    expect(sizes).toHaveLength(2);
+    expect(sizes[0]).toBe(sizes[1]);
   });
 
   it("refuses an enclave that does not hold the attested key", async () => {
