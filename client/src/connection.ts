@@ -22,6 +22,12 @@ const KEY_BYTES = 32;
 const CREDENTIAL_CHECK_MS = 30_000;
 /** Events held for a network that stopped taking them, before the session is given up. */
 const MAX_BUFFERED_BYTES = 4 << 20;
+/**
+ * Instructions longer than this are sent once the session is open. A session
+ * has a few seconds to open, and a slow network takes longer than that to
+ * send long instructions.
+ */
+const LATE_INSTRUCTIONS_CHARS = 16 << 10;
 
 /** The id and format of the session key in the enclave's verified attestation. */
 export const SESSION_KEY_ID = "voice-session";
@@ -127,7 +133,9 @@ export class VoiceConnection {
       this.transport = handshake.intoTransport();
 
       this.credential = await this.options.credential?.();
-      this.write({ type: "session.update", credential: this.credential, session: this.options.session ?? {} });
+      const { instructions, ...settings } = this.options.session ?? {};
+      const late = instructions !== undefined && instructions.length > LATE_INSTRUCTIONS_CHARS;
+      this.write({ type: "session.update", credential: this.credential, session: late ? settings : (this.options.session ?? {}) });
       let first: ServerEvent | undefined;
       while (!first) first = this.unseal(await this.until(() => this.inbox.shift()));
       if (first.type !== "session.created") {
@@ -136,6 +144,7 @@ export class VoiceConnection {
       this.ready = true;
       this.refresh = setInterval(() => void this.passCredential(), CREDENTIAL_CHECK_MS);
       this.options.onEvent(first);
+      if (late) this.send({ type: "session.update", session: { instructions } });
       for (const early of this.inbox.splice(0)) this.receive(early);
       return first.session;
     } catch (error) {

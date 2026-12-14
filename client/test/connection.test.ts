@@ -2,7 +2,7 @@ import { generateKeypair, Handshake, type Transport } from "@tinfoilsh/noise";
 import { describe, expect, it } from "vitest";
 
 import { sessionKey, VoiceConnection, type Socket } from "../src/connection.js";
-import type { ServerEvent } from "../src/protocol.js";
+import type { ServerEvent, SessionUpdate } from "../src/protocol.js";
 
 const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
@@ -89,14 +89,19 @@ class Enclave {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function open(enclave: Enclave, credential: () => string | undefined = () => "token-1", serverKey = enclave.key.publicKey) {
+async function open(
+  enclave: Enclave,
+  credential: () => string | undefined = () => "token-1",
+  serverKey = enclave.key.publicKey,
+  settings: SessionUpdate = { assistant_name: "Ada" },
+) {
   const events: ServerEvent[] = [];
   const closed: (Error | undefined)[] = [];
   const connection = new VoiceConnection({
     url: "wss://voice.example/v1/voice/realtime",
     serverKey,
     credential,
-    session: { assistant_name: "Ada" },
+    session: settings,
     onEvent: (event) => events.push(event),
     onClose: (error) => closed.push(error),
     connect: enclave.connect,
@@ -123,6 +128,26 @@ describe("VoiceConnection", () => {
     const seen = enclave.wire.map((message) => new TextDecoder().decode(message)).join("");
     expect(seen).not.toContain("token-1");
     expect(seen).not.toContain("session.update");
+  });
+
+  it("opens the session before it sends long instructions", async () => {
+    const enclave = new Enclave();
+    const instructions = "Background. ".repeat(4000);
+    const { connection } = await open(enclave, undefined, undefined, { assistant_name: "Ada", instructions });
+    connection.send({ type: "input_audio_buffer.commit" });
+    await settle();
+    // The first event, which the session's time to open counts, stays small.
+    expect(enclave.received).toEqual([
+      { type: "session.update", credential: "token-1", session: { assistant_name: "Ada" } },
+      { type: "session.update", session: { instructions } },
+      { type: "input_audio_buffer.commit" },
+    ]);
+  });
+
+  it("sends short instructions with the first event", async () => {
+    const enclave = new Enclave();
+    await open(enclave, undefined, undefined, { instructions: "You are a tutor." });
+    expect(enclave.received).toEqual([{ type: "session.update", credential: "token-1", session: { instructions: "You are a tutor." } }]);
   });
 
   it("carries events of any size in both directions and in order", async () => {
