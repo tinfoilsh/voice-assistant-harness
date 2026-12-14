@@ -63,6 +63,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0 4px;
 .msg.tool { align-self: flex-start; font: 12px ui-monospace, Menlo, monospace; color: var(--muted); border: 1px dashed var(--line); }
 .msg.thinking { align-self: flex-start; font-size: 12px; font-style: italic; color: var(--muted); border-left: 2px solid var(--line); border-radius: 0; padding: 1px 10px; }
 .msg.note { align-self: center; font-size: 12px; color: var(--muted); padding: 2px 8px; }
+.msg .ahead { color: var(--muted); }
 .msg .unheard { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent); }
 .msg .tag { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
 #form-text input { flex: 1; }

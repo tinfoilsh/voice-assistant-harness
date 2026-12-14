@@ -24,6 +24,8 @@ interface ReplyView {
   firstAudio?: number;
   playbackStarted?: number;
   generated: string;
+  /** The words playback has reached, by item. */
+  spoken: Map<string, string>;
   thinking: string;
   bubble: HTMLElement;
   thinkBubble?: HTMLElement;
@@ -94,6 +96,8 @@ const replies = new Map<string, ReplyView>();
 const va = {
   events: [] as (ServerEvent & { at: number; bytes?: number })[],
   metrics: [] as Metric[],
+  /** The words of each reply as playback reached them. */
+  spoken: [] as { at: number; response_id: string; item_id: string; text: string }[],
   state: { session: "starting", recognizer: "unknown", mic: "off", activity: "idle" as Activity, banner: "" },
   assistant: () => assistant,
   replay,
@@ -127,6 +131,14 @@ function bubble(kind: string, text: string, before?: HTMLElement) {
   box.insertBefore(el, before ?? null);
   box.scrollTop = box.scrollHeight;
   return el;
+}
+/** Shows a reply's words: those of a spoken reply that playback has not reached yet are lighter. */
+function showWords(reply: ReplyView, written: boolean) {
+  const reached = written ? reply.generated.length : [...reply.spoken.values()].reduce((sum, text) => sum + text.length, 0);
+  const ahead = document.createElement("span");
+  ahead.className = "ahead";
+  ahead.textContent = reply.generated.slice(reached);
+  reply.bubble.replaceChildren(reply.generated.slice(0, reached), ahead);
 }
 function addTag(el: HTMLElement, text: string) {
   const tag = document.createElement("span");
@@ -340,6 +352,7 @@ function onEvent(event: ServerEvent) {
         fromSpeech: Boolean(turn),
         voice: output ? output.model.replace("-tts", "") + (output.speed === 1 ? "" : ` ×${output.speed}`) : "text",
         generated: "",
+        spoken: new Map(),
         thinking: "",
         bubble: bubble("assistant", ""),
       });
@@ -351,7 +364,7 @@ function onEvent(event: ServerEvent) {
       const reply = replies.get(event.response_id);
       if (!reply) break;
       reply.generated += event.delta;
-      reply.bubble.textContent = reply.generated;
+      showWords(reply, event.type === "response.output_text.delta");
       break;
     }
     case "response.reasoning_text.delta": {
@@ -478,6 +491,13 @@ async function connect() {
       tools,
       onEvent,
       onActivity: showActivity,
+      onSpoken: (words) => {
+        va.spoken.push({ at: now(), ...words });
+        const reply = replies.get(words.response_id);
+        if (!reply) return;
+        reply.spoken.set(words.item_id, words.text);
+        showWords(reply, false);
+      },
       onLevel: (rms) => ($("meter-bar").style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 180))}%`),
       onMicrophoneEnded: () => {
         showMicrophone(false);
