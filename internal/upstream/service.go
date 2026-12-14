@@ -45,13 +45,22 @@ func Attest(ctx context.Context, host string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{base: "https://" + host, client: verified.Client}, nil
+	return &Service{base: "https://" + host, client: unredirected(verified.Client)}, nil
 }
 
 // Unverified reaches a router at base without attestation, for tests and
 // local development.
 func Unverified(base string, client *http.Client) *Service {
-	return &Service{base: strings.TrimRight(base, "/"), client: client}
+	return &Service{base: strings.TrimRight(base, "/"), client: unredirected(client)}
+}
+
+// unredirected returns client as one that follows no redirect: a request
+// carries its caller's credential and words, and goes nowhere but the address
+// it was sent to. A redirect is then an answer like any other refusal.
+func unredirected(client *http.Client) *http.Client {
+	kept := *client
+	kept.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &kept
 }
 
 // For returns the model services as one caller uses them. credential gives
