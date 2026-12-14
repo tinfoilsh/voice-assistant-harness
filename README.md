@@ -106,6 +106,10 @@ A harness outside an enclave has no attestation: its client is given the public 
 tinfoil container create voice --config tinfoil-config.json
 ```
 
+## License
+
+The service is licensed under [AGPL-3.0](LICENSE). The client in `client/` is licensed under [Apache-2.0](client/LICENSE).
+
 ## Reporting Vulnerabilities
 
 Please report security vulnerabilities by either:
