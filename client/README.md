@@ -24,6 +24,8 @@ await assistant.startMicrophone();
 
 Create the assistant from a click, so that the browser lets the page play audio. `serverKey` is the session key that the enclave's verified attestation endorses. `credential` returns the caller's Tinfoil API key or access token and is read again from time to time; leave it out when a relay of yours adds the key. Tools run in the page. `assistant.items` holds the conversation as the caller heard it; pass it as `items` to continue it in a new session.
 
+A reply's words arrive ahead of its audio. `onSpoken` is called with the words that playback has reached, each time with more of them, for a page that shows a reply as it is spoken: `onSpoken: ({ item_id, text }) => show(item_id, text)`.
+
 `session` takes the harness's [settings](../README.md#settings), and `assistant.update` changes them later: how a turn's end is found, which turns are answered (`respond`), what talking over a reply does (`interruptions`), whether speakers are told apart (`multiple_speakers`). `assistant.sendText` sends a typed turn, `assistant.respond` asks for a reply when `respond` is `on_request`, `assistant.endTurn` ends a turn when turn detection is off, and `assistant.stop` stops a reply.
 
 `VoiceConnection`, `Capture` and `Player` are exported for a page that wants only some of the parts, and [src/protocol.ts](src/protocol.ts) types every event.

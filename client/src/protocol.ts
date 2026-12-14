@@ -217,4 +217,6 @@ export type ServerEvent =
   /** Play the reply lower while the words said over it are awaited, then at its own volume again. */
   | { type: "output_audio_buffer.duck"; response_id: string }
   | { type: "output_audio_buffer.restore"; response_id: string }
+  /** A sentence of the reply, as it is in the item's transcript, and where its audio is in the reply's audio. */
+  | { type: "response.output_audio_segment.done"; response_id: string; item_id: string; text: string; audio_start_ms: number; audio_end_ms: number }
   | { type: "service.status"; service: "transcription" | "diarization"; state: "connecting" | "ready" | "error"; message?: string };

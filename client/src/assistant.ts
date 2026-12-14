@@ -3,6 +3,7 @@ import { VoiceConnection, type ConnectionOptions } from "./connection.js";
 import { decodePCM, encodePCM } from "./pcm.js";
 import { Player } from "./player.js";
 import { INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, type FunctionTool, type Item, type ResponseUpdate, type ServerEvent, type Session, type SessionUpdate } from "./protocol.js";
+import { DEFAULT_CHARS_PER_SECOND, SpokenText, type Spoken } from "./spoken.js";
 
 /** A function the model may call; it runs in the page. */
 export interface Tool {
@@ -25,6 +26,13 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   /** Every event of the session, as the harness sent it. */
   onEvent?: (event: ServerEvent) => void;
   onActivity?: (activity: Activity) => void;
+  /**
+   * The words of a reply's item that playback has reached, called with more
+   * of them as the reply is played: for a page that shows a reply as it is
+   * spoken. Sentences are placed where the harness says their audio is; the
+   * words inside one are spread evenly over it.
+   */
+  onSpoken?: (words: Spoken & { response_id: string }) => void;
   /** The session ended; `error` is set unless the page closed it. */
   onClose?: (error?: Error) => void;
   onLevel?: (rms: number) => void;
@@ -38,6 +46,11 @@ interface Reply {
   /** Set once playback was stopped: the samples played until then. Audio that still arrives is dropped. */
   stopped: Promise<number> | undefined;
   done: boolean;
+  /** The first sample was played. */
+  audible: boolean;
+  words: SpokenText;
+  /** Characters of each item that `onSpoken` was called with. */
+  reported: Map<string, number>;
 }
 
 /**
@@ -62,6 +75,8 @@ export class VoiceAssistant {
   private activity: Activity = "idle";
   private listening = false;
   private hearing = false;
+  /** The rate the last reply was spoken at, in characters per millisecond. */
+  private charsPerMs: number | undefined;
 
   private constructor(options: AssistantOptions) {
     this.options = options;
@@ -99,10 +114,16 @@ export class VoiceAssistant {
   async unlockAudio(): Promise<void> {
     this.player ??= await Player.create(
       {
-        onStarted: (playing) => this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.started", response_id: reply.id })),
-        onProgress: () => {},
-        onDrained: (playing, played) =>
-          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.stopped", response_id: reply.id, audio_end_ms: milliseconds(played) })),
+        onStarted: (playing, played) => {
+          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.started", response_id: reply.id }));
+          if (this.reply?.playing === playing) this.reply.audible = true;
+          this.reportSpoken(playing, played);
+        },
+        onProgress: (playing, played) => this.reportSpoken(playing, played),
+        onDrained: (playing, played) => {
+          this.reportSpoken(playing, played);
+          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.stopped", response_id: reply.id, audio_end_ms: milliseconds(played) }));
+        },
       },
       this.options.prebufferMs,
     );
@@ -229,6 +250,18 @@ export class VoiceAssistant {
     this.connection.send(event);
   }
 
+  /** Tells the page the words that playback has reached, when there are more of them. */
+  private reportSpoken(playing: number, played: number): void {
+    const reply = this.reply;
+    // The player reports its progress while it still buffers a reply's first audio.
+    if (!this.options.onSpoken || !reply || reply.playing !== playing || reply.stopped || !reply.audible) return;
+    for (const spoken of reply.words.at(milliseconds(played))) {
+      if (spoken.text.length <= (reply.reported.get(spoken.item_id) ?? 0)) continue;
+      reply.reported.set(spoken.item_id, spoken.text.length);
+      this.options.onSpoken({ response_id: reply.id, ...spoken });
+    }
+  }
+
   private onEvent(event: ServerEvent): void {
     switch (event.type) {
       case "session.updated":
@@ -251,18 +284,40 @@ export class VoiceAssistant {
       case "response.created": {
         const previous = this.reply;
         if (previous && !previous.done) void this.silence(previous);
-        this.reply = { id: event.response.id, playing: this.player?.running ? this.player.begin() : undefined, stopped: undefined, done: false };
+        this.reply = {
+          id: event.response.id,
+          playing: this.player?.running ? this.player.begin() : undefined,
+          stopped: undefined,
+          done: false,
+          audible: false,
+          words: new SpokenText(this.charsPerMs ?? (DEFAULT_CHARS_PER_SECOND * this.session.audio.output.speed) / 1000),
+          reported: new Map(),
+        };
         this.setActivity("thinking");
         break;
       }
+      case "response.output_audio_transcript.delta":
+        if (this.reply?.id === event.response_id) this.reply.words.addWords(event.item_id, event.delta);
+        break;
       case "response.output_audio.delta": {
         const reply = this.current(event.response_id);
-        if (reply?.playing !== undefined) this.player?.push(reply.playing, decodePCM(event.delta));
+        if (reply?.playing === undefined) break;
+        const pcm = decodePCM(event.delta);
+        reply.words.addAudio((pcm.length * 1000) / OUTPUT_SAMPLE_RATE);
+        this.player?.push(reply.playing, pcm);
         break;
       }
+      case "response.output_audio_segment.done":
+        if (this.reply?.id === event.response_id) {
+          this.reply.words.addSegment(event.item_id, event.text, event.audio_start_ms, event.audio_end_ms);
+        }
+        break;
       case "response.output_audio.done": {
         const reply = this.current(event.response_id);
-        if (reply?.playing !== undefined) this.player?.end(reply.playing);
+        if (reply?.playing === undefined) break;
+        reply.words.endAudio();
+        this.charsPerMs = reply.words.rate ?? this.charsPerMs;
+        this.player?.end(reply.playing);
         break;
       }
       case "output_audio_buffer.clear": {
