@@ -444,6 +444,30 @@ func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 	}
 }
 
+func TestEachSentenceTellsWhereItsAudioIs(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "It is sunny today. Bring a hat."}}}
+	c := newClient(t, up, `{"audio":{"output":{"speed":2}}}`)
+	c.say(up, "How is the", "weather?")
+
+	done := c.playAll(1)
+	first, second := c.next(ServerAudioSegmentDone, 1), c.next(ServerAudioSegmentDone, 2)
+	// At twice the speed a sentence's audio is half as long: the places are
+	// in the audio the client plays.
+	boundary := testRuneMS * len("It is sunny today.") / 2
+	if first.Text != "It is sunny today. " || *first.AudioStartMS != 0 || *first.AudioEndMS != boundary {
+		t.Fatalf("first sentence %q from %d to %d ms, want to end at %d", first.Text, *first.AudioStartMS, *first.AudioEndMS, boundary)
+	}
+	if second.Text != "Bring a hat." || *second.AudioStartMS != boundary || *second.AudioEndMS != done.Metrics.AudioMS {
+		t.Fatalf("second sentence %q from %d to %d ms, want %d to %d", second.Text, *second.AudioStartMS, *second.AudioEndMS, boundary, done.Metrics.AudioMS)
+	}
+	if item := done.Output[0].ID; first.ItemID != item || second.ItemID != item || first.ResponseID != done.ID {
+		t.Fatalf("segments of item %q and %q in reply %q, want item %q of %q", first.ItemID, second.ItemID, first.ResponseID, item, done.ID)
+	}
+	if c.count(ServerAudioSegmentDone) != 2 {
+		t.Fatalf("%d segments for two sentences", c.count(ServerAudioSegmentDone))
+	}
+}
+
 func TestInterruptedReplyKeepsOnlyWhatWasPlayed(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "First sentence here. Second one is longer than that."}, {text: "Sure."}}}
 	c := newClient(t, up, "")

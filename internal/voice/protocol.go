@@ -68,12 +68,15 @@ const (
 	// Events the Realtime API does not have. A turn that gets no reply is
 	// skipped; clear asks the client's player to stop; duck asks it to play
 	// a reply lower while the words said over it are awaited, and restore to
-	// bring it back; a service's status is the state of its connection.
-	ServerResponseSkipped = "response.skipped"
-	ServerOutputClear     = "output_audio_buffer.clear"
-	ServerOutputDuck      = "output_audio_buffer.duck"
-	ServerOutputRestore   = "output_audio_buffer.restore"
-	ServerServiceStatus   = "service.status"
+	// bring it back; a service's status is the state of its connection; a
+	// segment is a sentence of a reply and where its audio is in the reply's
+	// audio, so that a client can show the words as they are spoken.
+	ServerResponseSkipped  = "response.skipped"
+	ServerAudioSegmentDone = "response.output_audio_segment.done"
+	ServerOutputClear      = "output_audio_buffer.clear"
+	ServerOutputDuck       = "output_audio_buffer.duck"
+	ServerOutputRestore    = "output_audio_buffer.restore"
+	ServerServiceStatus    = "service.status"
 )
 
 // What a reply is made of: audio with its transcript, or text alone.
@@ -396,10 +399,13 @@ type ServerEvent struct {
 	Delta      string `json:"delta,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
 	// response.output_text.done: all the words of a text reply's item.
+	// response.output_audio_segment.done: the words of the segment, as they
+	// are in the item's transcript.
 	Text string `json:"text,omitempty"`
 	// Speakers comes with a completed transcription.
 	Speakers []int `json:"speakers,omitempty"`
-	// Where speech started and stopped in the audio the client has sent.
+	// Where speech started and stopped in the audio the client has sent, or
+	// where a segment starts and ends in its reply's audio.
 	AudioStartMS *int `json:"audio_start_ms,omitempty"`
 	AudioEndMS   *int `json:"audio_end_ms,omitempty"`
 	// response.function_call_arguments.done

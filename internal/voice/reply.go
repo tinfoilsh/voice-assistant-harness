@@ -522,6 +522,7 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 		gainDB = s.levelDB
 	}
 	leveler := speech.NewLeveler(OutputSampleRate, len(r.speech) > 0, gainDB)
+	start := r.audioSamples
 	s.mu.Unlock()
 	timing := SpeechTiming{Characters: utf8.RuneCountInString(text), RequestMS: r.sinceBegan()}
 	requested := time.Now()
@@ -558,7 +559,13 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	chunk.Complete = err == nil
 	timing.DoneMS, timing.Samples = msSince(requested), chunk.Samples
 	r.speech = append(r.speech, timing)
+	item := r.rounds[chunk.Round].item
 	s.mu.Unlock()
+	if err == nil && chunk.Samples > 0 {
+		from, to := start/samplesPerMS, (start+chunk.Samples)/samplesPerMS
+		s.emit(ServerEvent{Type: ServerAudioSegmentDone, ResponseID: r.id, ItemID: item, Text: next.text,
+			AudioStartMS: &from, AudioEndMS: &to})
+	}
 	return err
 }
 

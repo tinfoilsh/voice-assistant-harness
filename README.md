@@ -35,6 +35,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `conversation.item.done`, `conversation.item.deleted` | An item joined or left the conversation |
 | `response.created` | A reply is on its way |
 | `response.output_audio_transcript.delta`, `response.output_audio.delta`, `response.output_audio.done` | The reply's words and audio |
+| `response.output_audio_segment.done` | A sentence of the reply (`text`) and where its audio is in the reply's audio (`audio_start_ms`, `audio_end_ms`), for a client that shows the words as they are spoken |
 | `response.output_text.delta`, `.done` | The words of a reply that is text only, then all of them |
 | `response.reasoning_text.delta` | The model's thinking, which is not spoken or kept |
 | `response.function_call_arguments.done` | The model calls one of the client's functions; the client answers with a `function_call_output` item and the reply goes on |
@@ -79,7 +80,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 - The transport is a Noise channel to an attested key, not TLS to a provider, and the credential travels inside it.
 - A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
-- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
+- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `speakers` on a turn; `response.skipped`; `response.output_audio_segment.done`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
 - Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
 - Items have one content part. `conversation.item.create` takes user and assistant messages and function calls with their outputs, and adds them at the end.
 
