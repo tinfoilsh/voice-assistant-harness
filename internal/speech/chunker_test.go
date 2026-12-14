@@ -90,6 +90,18 @@ func TestPartlyPlayedChunkIsCutByDurationAtAWord(t *testing.T) {
 	}
 }
 
+func TestThePauseBeforeASentenceHoldsNoneOfItsWords(t *testing.T) {
+	// The second sentence's audio starts with 400 samples of silence.
+	chunks := spoken(Chunk{Text: "One two. ", Samples: 1000, Complete: true}, Chunk{Text: "alpha beta gamma delta", Samples: 2600, Lead: 400, Complete: true})
+	if heard := HeardText(chunks, 1000+300, 0, DefaultSamplesPerRune); heard.Text != "One two." {
+		t.Fatalf("inside the pause: heard %+v", heard)
+	}
+	// Half of what follows the pause is half of the words, as without one.
+	if heard := HeardText(chunks, 1000+400+1100, 0, DefaultSamplesPerRune); heard != (Heard{Text: "One two. alpha beta", Estimated: true}) {
+		t.Fatalf("heard %+v", heard)
+	}
+}
+
 func TestUnfinishedSynthesisNeverCountsAsFullyHeard(t *testing.T) {
 	heard := HeardText(spoken(Chunk{Text: "alpha beta gamma delta", Samples: 800}), 800, 0, 100)
 	if heard != (Heard{Text: "alpha", Estimated: true}) {

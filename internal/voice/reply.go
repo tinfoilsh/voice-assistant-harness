@@ -23,6 +23,11 @@ const (
 	maxReplyTokens     = 1024
 	maxReasoningTokens = 2048
 	maxToolRounds      = 4
+	// sentencePause is the silence between two sentences of a reply. A voice
+	// that is asked for one sentence at a time returns each without the
+	// pause it leaves between the sentences of one request, about half a
+	// second with what its audio already holds at both ends.
+	sentencePause = 400 * time.Millisecond
 	// speechLead is how far synthesis runs ahead of playback, so little is
 	// wasted when a reply is interrupted.
 	speechLead    = 12 * time.Second
@@ -531,9 +536,20 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	if err := s.waitForPlayback(r); err != nil {
 		return err
 	}
+	voice := r.settings.Audio.Output
+	s.mu.Lock()
+	follows := r.audioSamples > 0
+	s.mu.Unlock()
+	if follows {
+		// Shorter at a higher speed, as the speech is.
+		pause := int(sentencePause.Seconds() * OutputSampleRate / voice.Speed)
+		s.mu.Lock()
+		chunk.Lead = pause
+		s.mu.Unlock()
+		s.sendAudio(r, chunk, make([]byte, 2*pause))
+	}
 	// The reply's first sentence is not held back for its level: it starts
 	// from the gain the voice's last sentence ended with.
-	voice := r.settings.Audio.Output
 	voiceName := voice.Model + "/" + voice.Voice
 	s.mu.Lock()
 	r.markLocked("speech_first_request")
@@ -580,9 +596,10 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	timing.DoneMS, timing.Samples = msSince(requested), chunk.Samples
 	r.speech = append(r.speech, timing)
 	item := r.rounds[chunk.Round].item
+	end := r.audioSamples
 	s.mu.Unlock()
-	if err == nil && chunk.Samples > 0 {
-		from, to := start/samplesPerMS, (start+chunk.Samples)/samplesPerMS
+	if err == nil && end > start {
+		from, to := start/samplesPerMS, end/samplesPerMS
 		s.emit(ServerEvent{Type: ServerAudioSegmentDone, ResponseID: r.id, ItemID: item, Text: next.text,
 			AudioStartMS: &from, AudioEndMS: &to})
 	}

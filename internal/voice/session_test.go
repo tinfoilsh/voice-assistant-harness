@@ -420,9 +420,9 @@ func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 		t.Fatalf("transcript %+v of the turn %q", said, committed.ItemID)
 	}
 	done := c.playAll(1)
-	wantMS := testRuneMS * (len("It is sunny today. Bring a hat.") - 1)
+	wantMS := testRuneMS*(len("It is sunny today. Bring a hat.")-1) + int(sentencePause.Milliseconds())
 	if done.Status != StatusCompleted || !done.Metrics.HeardAll || done.Metrics.TextHeard != "It is sunny today. Bring a hat." || done.Metrics.AudioMS != wantMS {
-		t.Fatalf("reply %+v with %+v, want %d ms: the text less one space", done, done.Metrics, wantMS)
+		t.Fatalf("reply %+v with %+v, want %d ms: the text less one space, and the pause between its sentences", done, done.Metrics, wantMS)
 	}
 	said := done.Output
 	if len(said) != 1 || said[0].Role != RoleAssistant || said[0].Status != ItemCompleted || said[0].Content[0] != (Content{Type: ContentOutputAudio, Transcript: "It is sunny today. Bring a hat."}) {
@@ -452,14 +452,16 @@ func TestEachSentenceTellsWhereItsAudioIs(t *testing.T) {
 
 	done := c.playAll(1)
 	first, second := c.next(ServerAudioSegmentDone, 1), c.next(ServerAudioSegmentDone, 2)
-	// At twice the speed a sentence's audio is half as long: the places are
-	// in the audio the client plays.
+	// At twice the speed a sentence's audio is half as long, and so is the
+	// pause after it: the places are in the audio the client plays. The
+	// second sentence starts where its words do, after the pause.
 	boundary := testRuneMS * len("It is sunny today.") / 2
+	resumed := boundary + int(sentencePause.Milliseconds())/2
 	if first.Text != "It is sunny today. " || *first.AudioStartMS != 0 || *first.AudioEndMS != boundary {
 		t.Fatalf("first sentence %q from %d to %d ms, want to end at %d", first.Text, *first.AudioStartMS, *first.AudioEndMS, boundary)
 	}
-	if second.Text != "Bring a hat." || *second.AudioStartMS != boundary || *second.AudioEndMS != done.Metrics.AudioMS {
-		t.Fatalf("second sentence %q from %d to %d ms, want %d to %d", second.Text, *second.AudioStartMS, *second.AudioEndMS, boundary, done.Metrics.AudioMS)
+	if second.Text != "Bring a hat." || *second.AudioStartMS != resumed || *second.AudioEndMS != done.Metrics.AudioMS {
+		t.Fatalf("second sentence %q from %d to %d ms, want %d to %d", second.Text, *second.AudioStartMS, *second.AudioEndMS, resumed, done.Metrics.AudioMS)
 	}
 	if item := done.Output[0].ID; first.ItemID != item || second.ItemID != item || first.ResponseID != done.ID {
 		t.Fatalf("segments of item %q and %q in reply %q, want item %q of %q", first.ItemID, second.ItemID, first.ResponseID, item, done.ID)
@@ -474,9 +476,9 @@ func TestInterruptedReplyKeepsOnlyWhatWasPlayed(t *testing.T) {
 	c := newClient(t, up, "")
 	c.say(up, "Tell me")
 	c.next(ServerAudioDone, 1)
-	// All of the first sentence and about half of the second, which ends
-	// inside a word.
-	played := testRuneMS * (len("First sentence here.") + len("Second one is l"))
+	// All of the first sentence, the pause after it and about half of the
+	// second, which ends inside a word.
+	played := testRuneMS*(len("First sentence here.")+len("Second one is l")) + int(sentencePause.Milliseconds())
 	done := c.stopAt(1, played)
 
 	if done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonClientCancelled || done.Metrics.HeardAll || !done.Metrics.HeardTextIsEstimate ||
