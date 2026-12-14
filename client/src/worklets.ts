@@ -1,18 +1,23 @@
 // The audio worklets, kept as source text so that a page can load them from
 // a Blob URL whatever bundler built it.
 
+import { ECHO_CANCELLER } from "./echo.js";
+
 export const CAPTURE_PROCESSOR = "capture-processor";
 export const PLAYER_PROCESSOR = "player-processor";
 
-export const CAPTURE_WORKLET = `// Capture: resamples whatever the AudioContext runs at to 16 kHz mono PCM16 and posts
+export const CAPTURE_WORKLET = `${ECHO_CANCELLER}
+// Capture: resamples whatever the AudioContext runs at to 16 kHz mono PCM16 and posts
 // 512-sample frames (32 ms). The same node carries the microphone and any other source.
+// With the processor option cancelEcho, a second input carries what the page plays, and the
+// echo canceller takes it out of the first.
 const OUT_RATE = 16000;
 const FRAME = 512;
 const ZERO_CROSSINGS = 10;
 const PHASES = 64;
 
 class CaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.ratio = sampleRate / OUT_RATE;            // input samples per output sample
     const scale = Math.max(1, this.ratio);         // widen the kernel when downsampling
@@ -44,44 +49,74 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.enabled = false;
     this.levelSum = 0;
     this.levelCount = 0;
+    this.canceller = options.processorOptions && options.processorOptions.cancelEcho ? new EchoCanceller() : null;
+    if (this.canceller) {
+      // What the page plays, resampled in step with the microphone, and one block of each.
+      this.played = new Float32Array(this.history.length);
+      this.near = new Float32Array(EC_BLOCK);
+      this.far = new Float32Array(EC_BLOCK);
+      this.clean = new Float32Array(EC_BLOCK);
+      this.blockFill = 0;
+      this.readAt = 0;                             // context frames consumed when readings were last posted
+    }
     this.port.onmessage = (event) => {
       if (event.data.type === 'enable') {
         this.enabled = event.data.on;
         if (event.data.on && event.data.reset) {
-          this.sent = 0; this.frameFill = 0; this.position = 0;
-          this.history.fill(0); this.filled = this.taps - 1;
+          this.sent = 0; this.frameFill = 0;
+          // The canceller goes on hearing while capture is off, and keeps what it learned.
+          if (!this.canceller) { this.position = 0; this.history.fill(0); this.filled = this.taps - 1; }
         }
       }
     };
   }
 
-  process(inputs) {
-    const channels = inputs[0];
-    const length = 128;
-    if (!this.enabled) return true;
-    // Mix all connected channels; an unconnected input is silence, so capture time keeps running.
-    if (this.filled + length > this.history.length) {
-      const keep = this.filled - Math.floor(this.position);
-      this.history.copyWithin(0, Math.floor(this.position), this.filled);
-      this.filled = keep;
-      this.position -= Math.floor(this.position);
-    }
-    const base = this.filled;
+  // Mixes the channels of an input into a history; an unconnected input is silence.
+  take(channels, history, base, length) {
     if (channels && channels.length) {
       const gain = 1 / channels.length;
       for (let i = 0; i < length; i++) {
         let mixed = 0;
         for (let c = 0; c < channels.length; c++) mixed += channels[c][i];
-        this.history[base + i] = mixed * gain;
+        history[base + i] = mixed * gain;
       }
     } else {
-      this.history.fill(0, base, base + length);
+      history.fill(0, base, base + length);
     }
+  }
+
+  // One captured sample at 16 kHz, on its way to the page.
+  emit(value) {
+    const clipped = Math.max(-1, Math.min(1, value));
+    this.levelSum += clipped * clipped;
+    this.levelCount++;
+    this.frame[this.frameFill++] = Math.round(clipped * 32767);
+    if (this.frameFill === FRAME) {
+      this.sent += FRAME;
+      const copy = this.frame.slice();
+      // contextTime: when the block holding the frame's last sample was processed.
+      this.port.postMessage({ type: 'frame', pcm: copy.buffer, endSample: this.sent,
+        contextTime: currentTime + 128 / sampleRate }, [copy.buffer]);
+      this.frameFill = 0;
+    }
+  }
+
+  process(inputs) {
+    const length = 128;
+    if (!this.enabled && !this.canceller) return true;
+    // An unconnected input is silence, so capture time keeps running.
+    if (this.filled + length > this.history.length) {
+      const from = Math.floor(this.position);
+      this.history.copyWithin(0, from, this.filled);
+      if (this.canceller) this.played.copyWithin(0, from, this.filled);
+      this.filled -= from;
+      this.position -= from;
+    }
+    this.take(inputs[0], this.history, this.filled, length);
+    if (this.canceller) this.take(inputs[1], this.played, this.filled, length);
     this.filled += length;
     this.inputFrames += length;
 
-    let sumSquares = 0;
-    let produced = 0;
     while (this.position + this.taps <= this.filled) {
       const whole = Math.floor(this.position);
       const phase = Math.round((this.position - whole) * PHASES);
@@ -89,24 +124,26 @@ class CaptureProcessor extends AudioWorkletProcessor {
       let value = 0;
       for (let tap = 0; tap < this.taps; tap++) value += this.history[whole + tap] * this.table[offset + tap];
       this.position += this.ratio;
-      const clipped = Math.max(-1, Math.min(1, value));
-      sumSquares += clipped * clipped;
-      produced++;
-      this.frame[this.frameFill++] = Math.round(clipped * 32767);
-      if (this.frameFill === FRAME) {
-        this.sent += FRAME;
-        const copy = this.frame.slice();
-        // contextTime: when the block holding the frame's last sample was processed.
-        this.port.postMessage({ type: 'frame', pcm: copy.buffer, endSample: this.sent,
-          contextTime: currentTime + length / sampleRate }, [copy.buffer]);
-        this.frameFill = 0;
+      if (!this.canceller) {
+        this.emit(value);
+        continue;
       }
+      let played = 0;
+      for (let tap = 0; tap < this.taps; tap++) played += this.played[whole + tap] * this.table[offset + tap];
+      this.near[this.blockFill] = value;
+      this.far[this.blockFill++] = played;
+      if (this.blockFill < EC_BLOCK) continue;
+      this.blockFill = 0;
+      this.canceller.process(this.near, this.far, this.clean);
+      if (this.enabled) for (let i = 0; i < EC_BLOCK; i++) this.emit(this.clean[i]);
     }
-    this.levelSum += sumSquares;
-    this.levelCount += produced;
     if (this.levelCount >= 1600) {
       this.port.postMessage({ type: 'level', rms: Math.sqrt(this.levelSum / this.levelCount) });
       this.levelSum = 0; this.levelCount = 0;
+    }
+    if (this.canceller && this.inputFrames - this.readAt >= sampleRate) {
+      this.readAt = this.inputFrames;
+      this.port.postMessage({ type: 'echo', readings: this.canceller.readings() });
     }
     return true;
   }
@@ -117,16 +154,57 @@ registerProcessor('capture-processor', CaptureProcessor);
 
 export const PLAYER_WORKLET = `// Playback: a jitter buffer for one response at a time. It counts the source samples it has
 // actually rendered, so "played" is an acknowledgement from the audio thread, not a schedule.
+// A context that does not run at the source rate gets the source resampled through a
+// windowed-sinc low-pass, tabulated for PLAYER_PHASES fractional offsets.
+const PLAYER_ZERO_CROSSINGS = 16;
+const PLAYER_PHASES = 64;
+
 class PlayerProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.table = null;
     this.reset(0, sampleRate, 0);
     this.active = false;
     this.port.onmessage = (event) => this.onMessage(event.data);
   }
 
+  // The resampling filter for a source that is not at the context's rate, and the source
+  // samples it spans: the last is the one ahead, the one before it the current one.
+  resample(ratio) {
+    if (ratio === this.ratio && this.table) return this.past.fill(0);
+    const scale = Math.max(1, ratio);         // widen the kernel when the context is slower
+    this.half = Math.ceil(PLAYER_ZERO_CROSSINGS * scale);
+    this.taps = 2 * this.half;
+    const cutoff = 0.9 / scale;
+    this.table = new Float32Array((PLAYER_PHASES + 1) * this.taps);
+    for (let phase = 0; phase <= PLAYER_PHASES; phase++) {
+      const frac = phase / PLAYER_PHASES;
+      let sum = 0;
+      for (let tap = 0; tap < this.taps; tap++) {
+        const x = tap - this.half + 1 - frac;  // distance from the output instant, in source samples
+        const window = 0.5 * (1 + Math.cos(Math.PI * Math.max(-1, Math.min(1, x / this.half))));
+        const arg = Math.PI * x * cutoff;
+        const value = (Math.abs(arg) < 1e-9 ? 1 : Math.sin(arg) / arg) * window * cutoff;
+        this.table[phase * this.taps + tap] = value;
+        sum += value;
+      }
+      for (let tap = 0; tap < this.taps; tap++) this.table[phase * this.taps + tap] /= sum;
+    }
+    this.past = new Float32Array(this.taps);
+  }
+
+  // Takes the sample that became the current one, and the one ahead of it, into the filter's span.
+  span(current) {
+    const past = this.past, last = past.length - 1;
+    past[last] = current;
+    past.copyWithin(0, 1);
+    past[last] = this.ahead === null ? 0 : this.ahead;
+  }
+
   reset(num, sourceRate, prebufferMs) {
     this.num = num;
+    if (sourceRate === sampleRate) this.table = null;
+    else this.resample(sourceRate / sampleRate);
     this.ratio = sourceRate / sampleRate;     // source samples per output frame
     this.sourceRate = sourceRate;
     this.prebuffer = Math.round(sourceRate * prebufferMs / 1000);
@@ -212,13 +290,20 @@ class PlayerProcessor extends AudioWorkletProcessor {
         const first = this.next();
         if (first === null) { this.stall(); continue; }
         this.current = first; this.ahead = this.next(); this.primed = true; this.fraction = 0;
+        if (this.table) this.span(first);
       }
       if (!this.started) {
         this.started = true;
         this.port.postMessage(this.stats('started', { contextTime: currentTime + i / sampleRate }));
       }
-      // Linear interpolation only matters when the context could not run at the source rate.
-      out[i] = this.ahead === null ? this.current : this.current + (this.ahead - this.current) * this.fraction;
+      if (this.table) {
+        const offset = Math.round(this.fraction * PLAYER_PHASES) * this.taps;
+        let value = 0;
+        for (let tap = 0; tap < this.taps; tap++) value += this.past[tap] * this.table[offset + tap];
+        out[i] = value;
+      } else {
+        out[i] = this.current;
+      }
       this.fraction += this.ratio;
       while (this.fraction >= 1) {
         this.fraction -= 1;
@@ -231,6 +316,7 @@ class PlayerProcessor extends AudioWorkletProcessor {
         if (following === null) { this.primed = false; this.stall(); break; }
         this.current = following;
         this.ahead = this.next();
+        if (this.table) this.span(following);
       }
     }
     this.sinceReport += out.length;

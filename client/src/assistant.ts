@@ -1,4 +1,5 @@
 import { Capture } from "./capture.js";
+import type { EchoReadings } from "./echo.js";
 import { VoiceConnection, type ConnectionOptions } from "./connection.js";
 import { decodePCM, encodePCM } from "./pcm.js";
 import { Player } from "./player.js";
@@ -23,6 +24,13 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   tools?: Tool[];
   /** Audio buffered before a reply starts playing. */
   prebufferMs?: number;
+  /**
+   * Who keeps the assistant's own voice out of the microphone. `"browser"`,
+   * the default, leaves it to the browser; some devices then play everything
+   * through their telephone path. `"own"` opens the microphone as it is and
+   * cancels the echo in the page.
+   */
+  echoCancellation?: "browser" | "own";
   /** Every event of the session, as the harness sent it. */
   onEvent?: (event: ServerEvent) => void;
   onActivity?: (activity: Activity) => void;
@@ -37,6 +45,8 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   onClose?: (error?: Error) => void;
   onLevel?: (rms: number) => void;
   onMicrophoneEnded?: () => void;
+  /** With `echoCancellation: "own"`: what the canceller tells of its work, about once a second. */
+  onEcho?: (readings: EchoReadings) => void;
 }
 
 interface Reply {
@@ -126,6 +136,7 @@ export class VoiceAssistant {
         },
       },
       this.options.prebufferMs,
+      this.options.echoCancellation !== "own",
     );
     // Not awaited: the browser leaves the request pending until the page was clicked.
     void this.player.context.resume().catch(() => {});
@@ -207,18 +218,24 @@ export class VoiceAssistant {
   }
 
   private async prepareCapture(): Promise<Capture> {
-    this.capture ??= await Capture.create({
-      onFrame: (pcm) => {
-        if (!this.listening) return;
-        this.connection.send({ type: "input_audio_buffer.append", audio: encodePCM(pcm) });
-        this.audioSentMs += (pcm.length * 1000) / INPUT_SAMPLE_RATE;
+    if (this.options.echoCancellation === "own" && !this.player) await this.unlockAudio();
+    const played = this.options.echoCancellation === "own" && this.player ? { context: this.player.context, node: this.player.rendered } : undefined;
+    this.capture ??= await Capture.create(
+      {
+        onFrame: (pcm) => {
+          if (!this.listening) return;
+          this.connection.send({ type: "input_audio_buffer.append", audio: encodePCM(pcm) });
+          this.audioSentMs += (pcm.length * 1000) / INPUT_SAMPLE_RATE;
+        },
+        onLevel: this.options.onLevel,
+        onMicrophoneEnded: () => {
+          this.stopMicrophone();
+          this.options.onMicrophoneEnded?.();
+        },
+        onEcho: this.options.onEcho,
       },
-      onLevel: this.options.onLevel,
-      onMicrophoneEnded: () => {
-        this.stopMicrophone();
-        this.options.onMicrophoneEnded?.();
-      },
-    });
+      played,
+    );
     await this.capture.context.resume();
     return this.capture;
   }
