@@ -16,9 +16,10 @@ const (
 	// A verdict reads the turn and the contextLines said before it.
 	contextLines = 8
 	// The probability from which a turn counts as meant for the assistant,
-	// as finished, or as meant to stop the reply.
+	// as finished, as waiting for a reply, or as meant to stop the reply.
 	addressedThreshold    = 0.5
 	completeThreshold     = 0.5
+	invitedThreshold      = 0.5
 	interruptionThreshold = 0.5
 	// Speech over a reply is judged again every judgeEveryWords words.
 	judgeEveryWords = 1
@@ -26,6 +27,7 @@ const (
 	questionAddressed    = "addressed"
 	questionComplete     = "complete"
 	questionInterruption = "interruption"
+	questionInvited      = "invited"
 
 	roomHeader    = "A voice assistant named %s is listening to people in a room. Transcript, oldest first:"
 	talkHeader    = "Someone is talking with a voice assistant named %s. Transcript, oldest first:"
@@ -47,6 +49,15 @@ const (
 		"or with a clause that announces more to come. Answer yes when it is a whole question, request, statement " +
 		"or short answer, also a brief one such as yes, no, thanks or stop. The line comes from speech recognition: " +
 		"words can be wrong, and its punctuation does not show whether the speaker had finished."
+	invitedQuestion = "Is the speaker of the latest line (marked >>>) waiting for the voice assistant %[1]s to speak now? " +
+		"Answer yes when the line asks %[1]s a question or asks it for something, asks for its view, hands over in " +
+		"words such as what do you think, does that make sense, that is all or go ahead, or greets it; and when it " +
+		"is a short answer to a question %[1]s just asked that leaves nothing to add, such as yes, no, a name or a " +
+		"number. Answer no when the speaker tells something about themselves, their day, their thoughts or their " +
+		"feelings and may go on after a pause, even though the sentence is a whole one; when they wonder aloud " +
+		"with a question they put to themselves, such as why do I always do that; and when they say they are " +
+		"thinking, such as let me think, hmm or I don't know. The line comes from speech recognition: words can be " +
+		"wrong, and its punctuation does not show whether the speaker had finished."
 	interruptionQuestion = "While the voice assistant %[1]s was speaking, someone said the latest line (marked >>>). " +
 		"Is that line said to %[1]s, so that %[1]s should stop talking and listen? Answer yes when it tells " +
 		"%[1]s to stop or wait, objects to or corrects what it says, gives it an instruction, or asks a question " +
@@ -104,13 +115,17 @@ func (r *reply) admitted() bool {
 
 // judge asks about the turn a reply answers, and then lets the reply be
 // heard or ends it unseen. A turn that does not sound finished is given
-// r.hold to go on: speech in that time ends the reply. Without a verdict a
-// turn counts as finished, and as meant for the assistant only if it names
-// it.
+// r.hold to go on, and one whose speaker is not waiting for a reply r.pause:
+// speech in that time ends the reply. Without a verdict a turn counts as
+// finished and its speaker as not waiting, and it counts as meant for the
+// assistant only if it names it.
 func (s *Session) judge(r *reply, input string) {
 	var questions []Question
 	if r.askComplete {
 		questions = append(questions, Question{Name: questionComplete, Instructions: completeQuestion})
+	}
+	if r.askInvited {
+		questions = append(questions, Question{Name: questionInvited, Instructions: fmt.Sprintf(invitedQuestion, r.settings.AssistantName)})
 	}
 	if r.askAddressed {
 		questions = append(questions, Question{Name: questionAddressed, Instructions: fmt.Sprintf(addressedQuestion, r.settings.AssistantName)})
@@ -119,26 +134,37 @@ func (s *Session) judge(r *reply, input string) {
 	answers, err := s.up.Decide(ctx, DecisionRequest{Model: decisionModel, Input: input, Questions: questions})
 	cancel()
 	judgment := &Judgment{}
+	wait := r.pause
 	if err != nil {
 		judgment.Note = noteNoVerdict + err.Error()
 		if errors.Is(err, context.DeadlineExceeded) {
 			judgment.Note = noteLate
 		}
 	} else {
-		if complete, asked := answers[questionComplete]; asked {
+		complete, asked := answers[questionComplete]
+		if asked {
 			judgment.Complete = &complete
-			judgment.Held = complete < completeThreshold
+		}
+		if invited, asked := answers[questionInvited]; asked {
+			judgment.Invited = &invited
+			if invited >= invitedThreshold {
+				wait = 0
+			}
+		}
+		if asked && complete < completeThreshold {
+			wait = r.hold
 		}
 		if addressed, asked := answers[questionAddressed]; asked {
 			judgment.Addressed = &addressed
 		}
 	}
+	judgment.Held = wait > 0
 	s.mu.Lock()
 	r.judgment = judgment
 	r.markLocked("judged")
 	s.mu.Unlock()
 	if judgment.Held {
-		hold := time.NewTimer(r.hold)
+		hold := time.NewTimer(wait)
 		defer hold.Stop()
 		select {
 		case <-hold.C:

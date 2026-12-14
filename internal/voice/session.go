@@ -381,6 +381,7 @@ func (s *Session) finishTurn(t *turn) {
 			s.emit(ServerEvent{Type: ServerTranscriptFailed, ItemID: t.item,
 				Error: &Error{Type: ErrorServer, Code: CodeTranscription, Message: failure + "; the turn was dropped"}})
 			s.restore(s.talkedOver(t))
+			s.answerOpenTurn()
 			return
 		}
 		if pending.text != "" {
@@ -392,6 +393,7 @@ func (s *Session) finishTurn(t *turn) {
 		// Nothing was said: the turn is no part of the conversation.
 		s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item})
 		s.restore(s.talkedOver(t))
+		s.answerOpenTurn()
 		return
 	}
 	speakers := s.speakers(t)
@@ -415,6 +417,17 @@ func (s *Session) finishTurn(t *turn) {
 		return
 	}
 	s.startReply(&item, true, nil)
+}
+
+// answerOpenTurn answers the caller's last turn again when a sound without
+// words ended its reply before anyone heard it: nothing else would.
+func (s *Session) answerOpenTurn() {
+	s.mu.Lock()
+	open := s.continued > 0 && (s.reply == nil || s.reply.status != statusRunning) && s.settings.Respond != RespondOnRequest
+	s.mu.Unlock()
+	if open {
+		s.startReply(nil, true, nil)
+	}
 }
 
 // talkedOver returns the reply a turn's words are still to decide on.

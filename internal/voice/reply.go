@@ -73,10 +73,15 @@ type reply struct {
 	// hold to go on.
 	askAddressed bool
 	askComplete  bool
-	hold         time.Duration
-	began        time.Time
-	ctx          context.Context
-	cancel       context.CancelFunc
+	askInvited   bool
+	// hold is how much longer a turn that does not sound finished is given
+	// to go on, and pause how much longer one whose speaker is not waiting
+	// for a reply.
+	hold   time.Duration
+	pause  time.Duration
+	began  time.Time
+	ctx    context.Context
+	cancel context.CancelFunc
 	// finished closes once nothing works on the reply any more.
 	finished  chan struct{}
 	drained   chan struct{}
@@ -180,7 +185,10 @@ func (s *Session) startReply(item *Item, spoken bool, own *Settings) {
 	}
 	turns := 0
 	if spoken {
-		turns = s.continued + 1
+		turns = s.continued
+		if item != nil {
+			turns++
+		}
 	}
 	s.continued = 0
 	if item != nil {
@@ -196,12 +204,17 @@ func (s *Session) startReply(item *Item, spoken bool, own *Settings) {
 	}
 	if item != nil {
 		r.item = item.ID
+	} else if spoken && len(s.items) > 0 {
+		r.item = s.items[len(s.items)-1].ID
 	}
 	detection := settings.Audio.Input.TurnDetection
 	r.askAddressed = spoken && settings.Respond == RespondWhenAddressed
 	if spoken && detection != nil && detection.Type == TurnSemantic {
+		silence := eagerness[detection.Eagerness]
 		r.askComplete = true
-		r.hold = eagerness[detection.Eagerness].hold - eagerness[detection.Eagerness].end
+		r.hold = silence.hold - silence.end
+		r.pause = silence.pause - silence.end
+		r.askInvited = r.pause > 0
 	}
 	judged := r.askAddressed || r.askComplete
 	var input string
