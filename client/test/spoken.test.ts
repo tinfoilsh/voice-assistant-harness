@@ -58,6 +58,29 @@ describe("words placed by the harness's sentences", () => {
   });
 });
 
+describe("a pause between two sentences", () => {
+  /** The second sentence's audio starts 400 ms after the first one's ends. */
+  function paused(): SpokenText {
+    const words = new SpokenText(RATE);
+    words.addWords("item_1", FIRST + SECOND);
+    words.addAudio(2700);
+    words.addSegment("item_1", FIRST, 0, 1900);
+    words.addSegment("item_1", SECOND, 2300, 2700);
+    words.endAudio();
+    return words;
+  }
+
+  it("shows none of the next sentence's words", () => {
+    expect(text(paused(), 1900)).toEqual([FIRST]);
+    expect(text(paused(), 2299)).toEqual([FIRST]);
+  });
+
+  it("ends when the next sentence's audio starts", () => {
+    expect(text(paused(), 2300)).toEqual(["It is sunny today. Bring"]);
+    expect(text(paused(), 2700)).toEqual([FIRST + SECOND]);
+  });
+});
+
 describe("words of a sentence that is still being synthesized", () => {
   it("follow the assumed rate from the end of the last known sentence", () => {
     const words = new SpokenText(RATE);
