@@ -117,7 +117,12 @@ func started(t *testing.T, client *Client) (*front.Worker, report) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(worker.Stop)
+	// A test waits for its workers to be gone: one that outlived the test
+	// program would keep the program's output open.
+	t.Cleanup(func() {
+		worker.Stop()
+		awaitGone(t, worker, "when its test ended")
+	})
 	worker.Link.SetReadDeadline(time.Now().Add(wait))
 	kind, payload, err := worker.Link.Receive()
 	if err != nil || kind != link.Ready {
