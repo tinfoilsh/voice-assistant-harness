@@ -101,6 +101,22 @@ func TestChatReportsARefusal(t *testing.T) {
 	}
 }
 
+func TestRequestIsNotSentOnToWhereAServiceRedirectsIt(t *testing.T) {
+	const elsewhere = "/elsewhere"
+	var followed atomic.Int32
+	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == elsewhere {
+			followed.Add(1)
+			return
+		}
+		http.Redirect(w, r, elsewhere, http.StatusTemporaryRedirect)
+	})
+	_, err := up.Chat(context.Background(), voice.ChatRequest{Model: "gpt-oss-120b"}, func(voice.ChatDelta) {})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 307") || followed.Load() != 0 {
+		t.Fatalf("error %v, and the request was sent on %d times", err, followed.Load())
+	}
+}
+
 func TestChatReportsAnErrorEvent(t *testing.T) {
 	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n")
@@ -453,6 +469,9 @@ type listener struct {
 	dropFirst bool
 	// refuseFirst turns the first connection down.
 	refuseFirst bool
+	// firstStep is the step the first connection announces, in seconds,
+	// when it is not the service's own.
+	firstStep *float64
 	// quietUntil keeps the answers back until this many samples arrived, as a
 	// service does that is slower than the audio.
 	quietUntil int
@@ -469,6 +488,10 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 	l.received = nil
 	drop := l.dropFirst && l.connections == 1
 	refuse := l.refuseFirst && l.connections == 1
+	step := float64(listenerStep) / voice.InputSampleRate
+	if l.firstStep != nil && l.connections == 1 {
+		step = *l.firstStep
+	}
 	l.mu.Unlock()
 	if refuse {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
@@ -480,8 +503,7 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	ctx := r.Context()
-	ready, _ := json.Marshal(map[string]any{"type": eventReady, "latency": float64(listenerLatency) / voice.InputSampleRate,
-		"step": float64(listenerStep) / voice.InputSampleRate})
+	ready, _ := json.Marshal(map[string]any{"type": eventReady, "latency": float64(listenerLatency) / voice.InputSampleRate, "step": step})
 	conn.Write(ctx, websocket.MessageText, ready)
 	var samples []int16
 	answered := 0
@@ -700,6 +722,22 @@ func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
 	diarizer.Append(append(voiced(2, 60), quiet...))
 	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 60) {
 		t.Fatalf("after reconnecting: %+v", voices)
+	}
+}
+
+func TestDiarizerLeavesAConnectionThatAnnouncesAStepOutOfRange(t *testing.T) {
+	for _, step := range []float64{-1, 0, 1e300} {
+		service := &listener{firstStep: &step}
+		seen := newStates()
+		diarizer := listening(t, service).Diarize(context.Background(), seen.report)
+
+		seen.await(t, StateError)
+		seen.await(t, StateReady)
+		diarizer.Append(append(voiced(1, 60), quiet...))
+		if voices := heard(t, diarizer.Commit()); !spoke(voices, 60) {
+			t.Fatalf("on the connection after one with a step of %v s: %+v", step, voices)
+		}
+		diarizer.Close()
 	}
 }
 
