@@ -8,9 +8,12 @@ const DefaultSamplesPerRune = 1600.0
 
 // Chunk is one sentence of a reply and the audio synthesized for it.
 type Chunk struct {
-	Round    int
-	Text     string
+	Round int
+	Text  string
+	// Samples is the chunk's audio, Lead the silence at its start: the
+	// pause after the sentence before it.
 	Samples  int
+	Lead     int
 	Complete bool
 }
 
@@ -40,9 +43,9 @@ func HeardText(chunks []Chunk, played, first int, samplesPerRune float64) Heard 
 			continue
 		}
 		heard.Complete = false
-		covered := played - position
-		if covered > 0 && chunk.Samples > 0 {
-			total := float64(chunk.Samples)
+		covered := played - position - chunk.Lead
+		if covered > 0 && chunk.Samples > chunk.Lead {
+			total := float64(chunk.Samples - chunk.Lead)
 			if !chunk.Complete {
 				total = max(total, float64(len([]rune(chunk.Text)))*samplesPerRune)
 			}
