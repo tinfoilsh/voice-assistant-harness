@@ -19,6 +19,8 @@ jobs:
     permissions:
       contents: read
       packages: write # push the container image
+      id-token: write # sign the image's provenance
+      attestations: write # store the image's provenance
 
     steps:
       - name: Checkout repository
@@ -46,6 +48,15 @@ jobs:
           push: true
           provenance: false
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+
+      # A private repository has no artifact attestations.
+      - name: Attest the image's provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@00014ed6ed5efc5b1ab7f7f34a39eb55d41aa4f8 # v3.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Report the image digest
         env:
