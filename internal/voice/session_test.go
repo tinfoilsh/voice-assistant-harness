@@ -827,6 +827,8 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 const (
 	testYes = 0.9
 	testNo  = 0.1
+	// Between brokenOffThreshold and completeThreshold.
+	testUnsure = 0.4
 )
 
 // byName is a decision model that finds a turn meant for the assistant when
@@ -1009,10 +1011,14 @@ func TestUnfinishedTurnIsGivenTimeToGoOn(t *testing.T) {
 // waits for a reply.
 func thinkingAloud(_ context.Context, request DecisionRequest) (map[string]float64, error) {
 	answers := map[string]float64{questionComplete: testYes, questionInvited: testNo}
-	if strings.HasSuffix(request.Input, "and") {
+	switch {
+	case strings.HasSuffix(request.Input, "and"), strings.HasSuffix(request.Input, "about"):
 		answers[questionComplete] = testNo
+	case strings.HasSuffix(request.Input, ","):
+		// A whole question that speech recognition ended with a comma.
+		answers[questionComplete] = testUnsure
 	}
-	if strings.HasSuffix(request.Input, "?") {
+	if strings.HasSuffix(request.Input, "?") || strings.HasPrefix(request.Input[strings.LastIndex(request.Input, latestLine)+len(latestLine):], "What") {
 		answers[questionInvited] = testYes
 	}
 	return answers, nil
@@ -1022,7 +1028,8 @@ const lowEagerness = `{"audio":{"input":{"turn_detection":{"type":"semantic_vad"
 
 func TestSomeoneThinkingAloudIsGivenTimeUnlessTheyAskForAReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		up := &stubUpstream{decide: thinkingAloud, turns: []stubTurn{{text: "You froze."}, {text: "I think so."}, {text: "Go on."}, {text: "Late."}}}
+		up := &stubUpstream{decide: thinkingAloud, turns: []stubTurn{{text: "You froze."}, {text: "I think so."}, {text: "Go on."},
+			{text: "It matters."}, {text: "About what?"}, {text: "Late."}}}
 		c := newClient(t, up, lowEagerness)
 		silence := eagerness[EagernessLow]
 
@@ -1063,6 +1070,31 @@ func TestSomeoneThinkingAloudIsGivenTimeUnlessTheyAskForAReply(t *testing.T) {
 		}
 		c.playAll(3)
 
+		// A question is answered at once also when it looks only half
+		// finished, as one that speech recognition ended with a comma does.
+		began = time.Now()
+		c.say(up, "What do you make of that,")
+		created = c.next(ServerResponseCreated, 4).Response
+		if waited := time.Since(began); waited != 0 || created.Judgment.Held || *created.Judgment.Complete != testUnsure {
+			t.Fatalf("a question that ends with a comma, after %v: %+v", waited, created.Judgment)
+		}
+		c.playAll(4)
+
+		// A question that breaks off is given time like any sentence that does.
+		c.say(up, "What do you think about")
+		synctest.Wait()
+		time.Sleep(silence.hold - silence.end - time.Millisecond)
+		synctest.Wait()
+		if c.count(ServerResponseCreated) != 4 {
+			t.Fatalf("a question that breaks off was answered before its time: %v", c.types())
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if created = c.next(ServerResponseCreated, 5).Response; !created.Judgment.Held || *created.Judgment.Invited != testYes {
+			t.Fatalf("judgment %+v", created.Judgment)
+		}
+		c.playAll(5)
+
 		// Without a verdict the speaker is still given time.
 		up.mu.Lock()
 		up.decide = func(context.Context, DecisionRequest) (map[string]float64, error) {
@@ -1071,7 +1103,7 @@ func TestSomeoneThinkingAloudIsGivenTimeUnlessTheyAskForAReply(t *testing.T) {
 		up.mu.Unlock()
 		began = time.Now()
 		c.say(up, "Anyway.")
-		created = c.next(ServerResponseCreated, 4).Response
+		created = c.next(ServerResponseCreated, 6).Response
 		if waited := time.Since(began); waited != silence.pause-silence.end || !created.Judgment.Held {
 			t.Fatalf("without a verdict, after %v: %+v", waited, created.Judgment)
 		}
