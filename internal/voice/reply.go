@@ -20,8 +20,8 @@ import (
 const (
 	// A reply's tokens are bounded, and thinking counts against the bound,
 	// so thinking gets its own allowance on top.
-	maxReplyTokens     = 400
-	maxReasoningTokens = 600
+	maxReplyTokens     = 1024
+	maxReasoningTokens = 2048
 	maxToolRounds      = 4
 	// speechLead is how far synthesis runs ahead of playback, so little is
 	// wasted when a reply is interrupted.

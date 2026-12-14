@@ -34,11 +34,11 @@ const (
 	toolFunction = "function"
 
 	maxNameBytes         = 64
-	maxInstructionsBytes = 256 << 10
+	maxInstructionsBytes = 2 << 20
 	maxTools             = 64
 	maxItems             = 4096
 	// MaxTextRunes bounds a typed turn.
-	MaxTextRunes = 2000
+	MaxTextRunes = 32000
 
 	// Turn detection, in the time of the caller's audio. Speech opens a
 	// segment at the probability startThreshold and counts as someone

@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -490,7 +491,7 @@ func (s *Session) createItem(event ClientEvent) {
 	case len(s.items) >= maxItems:
 		refusal = "the conversation is full"
 	case item.Type == ItemMessage && utf8.RuneCountInString(item.text()) > MaxTextRunes && item.Role == RoleUser && item.Content[0].Type == ContentInputText:
-		refusal = "a typed turn holds at most 2000 characters"
+		refusal = fmt.Sprintf("a typed turn holds at most %d characters", MaxTextRunes)
 	}
 	if refusal != "" {
 		s.mu.Unlock()
