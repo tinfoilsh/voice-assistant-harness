@@ -34,10 +34,10 @@ Create the assistant from a click, so that the browser lets the page play audio.
 npm install
 npm test
 npm run typecheck
-TINFOIL_API_KEY=... VOICE_HARNESS_URL=http://127.0.0.1:8443 npm run dev
+TINFOIL_API_KEY=... npm run dev
 ```
 
-`npm run dev` serves the demo in [demo](demo) and relays its requests to a harness running on the same machine, adding the API key so that the page never holds it. Set `VITE_VOICE_ENCLAVE` and `VITE_VOICE_REPO` to build the demo for a deployed harness instead, which it then verifies before use.
+`npm run dev` serves the demo in [demo](demo). The page verifies Tinfoil's enclave against the registry project `tinfoil/voice-harness` and talks to it through the development server, which adds the API key so that the page never holds it and relays sealed messages only. `VITE_VOICE_ENCLAVE` names another enclave, verified against `VITE_VOICE_PROJECT`, `VITE_VOICE_REPO` or the configuration in `VITE_VOICE_CONFIG`. For a harness on the same machine, which no attestation endorses, set `VOICE_HARNESS_PUBLIC_KEY` to its `public_key.pem`, and `VOICE_HARNESS_URL` if it does not listen on `127.0.0.1:8443`.
 
 ## Reporting Vulnerabilities
 
