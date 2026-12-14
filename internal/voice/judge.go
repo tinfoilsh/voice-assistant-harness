@@ -125,7 +125,7 @@ func (s *Session) judge(r *reply, input string) {
 		questions = append(questions, Question{Name: questionComplete, Instructions: completeQuestion})
 	}
 	if r.askInvited {
-		questions = append(questions, Question{Name: questionInvited, Instructions: fmt.Sprintf(invitedQuestion, r.settings.AssistantName)})
+		questions = append(questions, Question{Name: questionInvited, Instructions: r.invited})
 	}
 	if r.askAddressed {
 		questions = append(questions, Question{Name: questionAddressed, Instructions: fmt.Sprintf(addressedQuestion, r.settings.AssistantName)})

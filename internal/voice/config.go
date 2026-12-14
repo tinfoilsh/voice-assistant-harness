@@ -36,6 +36,7 @@ const (
 	maxNameBytes         = 64
 	maxInstructionsBytes = 2 << 20
 	maxTools             = 64
+	maxQuestionBytes     = 4 << 10
 	maxItems             = 4096
 	// MaxTextRunes bounds a typed turn.
 	MaxTextRunes = 32000
@@ -300,7 +301,7 @@ func turnDetection(raw json.RawMessage) (*TurnDetection, error) {
 	switch detection.Type {
 	case TurnSemantic:
 		if detection.Threshold != 0 || detection.PrefixPaddingMS != 0 || detection.SilenceDurationMS != 0 {
-			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes eagerness only", TurnSemantic)
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes eagerness and question only", TurnSemantic)
 		}
 		if detection.Eagerness == "" {
 			detection.Eagerness = EagernessAuto
@@ -309,9 +310,16 @@ func turnDetection(raw json.RawMessage) (*TurnDetection, error) {
 			return nil, fmt.Errorf("audio.input.turn_detection.eagerness must be %s",
 				among([]string{EagernessLow, EagernessMedium, EagernessHigh, EagernessAuto}))
 		}
+		// Only the low eagerness asks whether the speaker is waiting for a reply.
+		if detection.Question != "" && detection.Eagerness != EagernessLow {
+			return nil, fmt.Errorf("audio.input.turn_detection.question needs the eagerness %s", EagernessLow)
+		}
+		if len(detection.Question) > maxQuestionBytes || !utf8.ValidString(detection.Question) {
+			return nil, fmt.Errorf("audio.input.turn_detection.question must be text of at most %d bytes", maxQuestionBytes)
+		}
 	case TurnSilence:
-		if detection.Eagerness != "" {
-			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes no eagerness", TurnSilence)
+		if detection.Eagerness != "" || detection.Question != "" {
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes no eagerness and no question", TurnSilence)
 		}
 		if detection.Threshold == 0 {
 			detection.Threshold = startThreshold

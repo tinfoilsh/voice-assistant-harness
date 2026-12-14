@@ -266,8 +266,13 @@ type Transcription struct {
 // the audio kept from before it, SilenceDurationMS the silence that ends a
 // turn.
 type TurnDetection struct {
-	Type              string  `json:"type"`
-	Eagerness         string  `json:"eagerness,omitempty"`
+	Type      string `json:"type"`
+	Eagerness string `json:"eagerness,omitempty"`
+	// Question, with the low eagerness, is the application's own wording of
+	// what the decision model is asked about a finished turn: yes, and the
+	// reply comes at once; no, and the speaker is given time to go on. Not
+	// in the Realtime API.
+	Question          string  `json:"question,omitempty"`
 	Threshold         float64 `json:"threshold,omitempty"`
 	PrefixPaddingMS   int     `json:"prefix_padding_ms,omitempty"`
 	SilenceDurationMS int     `json:"silence_duration_ms,omitempty"`
