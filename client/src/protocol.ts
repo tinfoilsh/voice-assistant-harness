@@ -17,8 +17,9 @@ export interface AudioFormat {
 /**
  * How the harness finds the end of a turn in the audio. With `semantic_vad` a
  * turn whose words do not sound finished is given longer to go on, and
- * `eagerness` is how soon the assistant answers. With `server_vad` silence
- * alone decides.
+ * `eagerness` is how soon the assistant answers: with `low`, for someone who
+ * thinks aloud, it also waits a few seconds unless the words ask for a
+ * reply. With `server_vad` silence alone decides.
  */
 export type TurnDetection =
   | { type: "semantic_vad"; eagerness?: "low" | "medium" | "high" | "auto" }
@@ -139,12 +140,14 @@ export interface ErrorDetail {
 /**
  * What the decision model found about a turn, as far as each was asked: how
  * likely the turn was meant for the assistant, how likely it was finished,
- * and how likely it was meant to stop the reply it was said over. `held`: the
- * reply waited for the turn to go on. Not in the Realtime API.
+ * how likely its speaker was waiting for a reply, and how likely it was
+ * meant to stop the reply it was said over. `held`: the reply waited for the
+ * turn to go on. Not in the Realtime API.
  */
 export interface Judgment {
   addressed?: number;
   complete?: number;
+  invited?: number;
   interruption?: number;
   held?: boolean;
   note?: string;

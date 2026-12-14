@@ -453,11 +453,13 @@ type StatusDetails struct {
 
 // Judgment is what the decision model found about a turn, as far as each
 // was asked: how likely the turn was meant for the assistant, how likely it
-// was finished, and how likely it was meant to stop the reply it was said
-// over. Held is set when the reply waited for the turn to go on.
+// was finished, how likely its speaker was waiting for a reply, and how
+// likely it was meant to stop the reply it was said over. Held is set when
+// the reply waited for the turn to go on.
 type Judgment struct {
 	Addressed    *float64 `json:"addressed,omitempty"`
 	Complete     *float64 `json:"complete,omitempty"`
+	Invited      *float64 `json:"invited,omitempty"`
 	Interruption *float64 `json:"interruption,omitempty"`
 	Held         bool     `json:"held,omitempty"`
 	Note         string   `json:"note,omitempty"`

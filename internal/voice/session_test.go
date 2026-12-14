@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -999,6 +1000,129 @@ func TestUnfinishedTurnIsGivenTimeToGoOn(t *testing.T) {
 		want := []string{"user:I need milk and", "assistant:Milk it is.", "user:I also need bread and jam.", "assistant:Bread and jam."}
 		if got := c.history(); !slices.Equal(got, want) {
 			t.Fatalf("history %q", got)
+		}
+	})
+}
+
+// thinkingAloud stands in for the decision model with someone who thinks
+// aloud: a line that ends in "and" is not finished, and only a question
+// waits for a reply.
+func thinkingAloud(_ context.Context, request DecisionRequest) (map[string]float64, error) {
+	answers := map[string]float64{questionComplete: testYes, questionInvited: testNo}
+	if strings.HasSuffix(request.Input, "and") {
+		answers[questionComplete] = testNo
+	}
+	if strings.HasSuffix(request.Input, "?") {
+		answers[questionInvited] = testYes
+	}
+	return answers, nil
+}
+
+const lowEagerness = `{"audio":{"input":{"turn_detection":{"type":"semantic_vad","eagerness":"low"}}}}`
+
+func TestSomeoneThinkingAloudIsGivenTimeUnlessTheyAskForAReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: thinkingAloud, turns: []stubTurn{{text: "You froze."}, {text: "I think so."}, {text: "Go on."}, {text: "Late."}}}
+		c := newClient(t, up, lowEagerness)
+		silence := eagerness[EagernessLow]
+
+		// A whole sentence that asks for nothing: the speaker may go on.
+		began := time.Now()
+		c.say(up, "I just froze.")
+		synctest.Wait()
+		if c.count(ServerResponseCreated) != 0 || len(up.requests) != 1 {
+			t.Fatalf("a sentence that asks for no reply was answered at once: %v", c.types())
+		}
+		created := c.next(ServerResponseCreated, 1).Response
+		if waited := time.Since(began); waited != silence.pause-silence.end || !created.Judgment.Held || *created.Judgment.Invited != testNo {
+			t.Fatalf("after %v, want %v: %+v", waited, silence.pause-silence.end, created.Judgment)
+		}
+		c.playAll(1)
+
+		// A question is answered without that wait.
+		began = time.Now()
+		c.say(up, "Do you think that is why?")
+		created = c.next(ServerResponseCreated, 2).Response
+		if waited := time.Since(began); waited != 0 || created.Judgment.Held || *created.Judgment.Invited != testYes {
+			t.Fatalf("after %v: %+v", waited, created.Judgment)
+		}
+		c.playAll(2)
+
+		// A sentence that breaks off is given longest.
+		c.say(up, "I went home and")
+		synctest.Wait()
+		time.Sleep(silence.hold - silence.end - time.Millisecond)
+		synctest.Wait()
+		if c.count(ServerResponseCreated) != 2 {
+			t.Fatalf("a sentence that breaks off was answered before its time: %v", c.types())
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if created = c.next(ServerResponseCreated, 3).Response; !created.Judgment.Held || *created.Judgment.Complete != testNo {
+			t.Fatalf("judgment %+v", created.Judgment)
+		}
+		c.playAll(3)
+
+		// Without a verdict the speaker is still given time.
+		up.mu.Lock()
+		up.decide = func(context.Context, DecisionRequest) (map[string]float64, error) {
+			return nil, errors.New("no answer")
+		}
+		up.mu.Unlock()
+		began = time.Now()
+		c.say(up, "Anyway.")
+		created = c.next(ServerResponseCreated, 4).Response
+		if waited := time.Since(began); waited != silence.pause-silence.end || !created.Judgment.Held {
+			t.Fatalf("without a verdict, after %v: %+v", waited, created.Judgment)
+		}
+		if asked := up.judged()[0].Questions; len(asked) != 2 || asked[0].Name != questionComplete || asked[1].Name != questionInvited {
+			t.Fatalf("questions %+v", asked)
+		}
+	})
+}
+
+func TestOnlyTheLowEagernessAsksWhetherAReplyIsAwaited(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Canberra."}}}
+	c := newClient(t, up, "")
+	c.say(up, "The capital of Australia.")
+	if created := c.next(ServerResponseCreated, 1).Response; created.Judgment.Invited != nil || created.Judgment.Held {
+		t.Fatalf("judgment %+v", created.Judgment)
+	}
+	if asked := up.judged()[0].Questions; len(asked) != 1 || asked[0].Name != questionComplete {
+		t.Fatalf("questions %+v", asked)
+	}
+}
+
+func TestASoundWithoutWordsDoesNotLeaveATurnUnanswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: thinkingAloud, turns: []stubTurn{{text: "Unheard."}, {text: "You froze."}}}
+		c := newClient(t, up, lowEagerness)
+		silence := eagerness[EagernessLow]
+
+		// A cough while the reply waits ends it, as speech would.
+		c.say(up, "I just froze.")
+		synctest.Wait()
+		time.Sleep((silence.pause - silence.end) / 2)
+		c.session.interrupt(c.session.reply, ReasonTurnDetected)
+		if skipped := c.next(ServerResponseSkipped, 1); skipped.Reason != SkippedTurnContinued {
+			t.Fatalf("skipped %+v", skipped)
+		}
+		// It had no words: the turn is answered after all, once it has had its time again.
+		began := time.Now()
+		c.say(up, "")
+		synctest.Wait()
+		if c.count(ServerResponseCreated) != 0 {
+			t.Fatalf("the turn was answered again without its wait: %v", c.types())
+		}
+		done := c.playAll(1)
+		if waited := time.Since(began); waited < silence.pause-silence.end || done.Metrics.TextHeard != "You froze." {
+			t.Fatalf("after %v: %+v", waited, done.Metrics)
+		}
+		if got := c.history(); !slices.Equal(got, []string{"user:I just froze.", "assistant:You froze."}) {
+			t.Fatalf("history %q", got)
+		}
+		if judged := up.judged(); len(judged) != 2 || !strings.HasSuffix(judged[1].Input, latestLine+"I just froze.") {
+			t.Fatalf("the decision model read %+v", judged)
 		}
 	})
 }

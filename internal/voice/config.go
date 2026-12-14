@@ -58,12 +58,15 @@ const (
 )
 
 // eagerness is, for a turn whose end is judged from its words, the silence
-// that ends it and the silence that ends it when it does not sound finished.
-var eagerness = map[string]struct{ end, hold time.Duration }{
-	EagernessHigh:   {480 * time.Millisecond, 1000 * time.Millisecond},
-	EagernessMedium: {endSilence, 1500 * time.Millisecond},
-	EagernessAuto:   {endSilence, 1500 * time.Millisecond},
-	EagernessLow:    {960 * time.Millisecond, 2500 * time.Millisecond},
+// that ends it, the silence a turn is given to go on when its speaker is not
+// waiting for a reply (pause), and the silence it is given when it does not
+// sound finished (hold). Only the low eagerness, for someone who thinks
+// aloud, has a pause longer than the turn's end.
+var eagerness = map[string]struct{ end, pause, hold time.Duration }{
+	EagernessHigh:   {480 * time.Millisecond, 480 * time.Millisecond, 1000 * time.Millisecond},
+	EagernessMedium: {endSilence, endSilence, 1500 * time.Millisecond},
+	EagernessAuto:   {endSilence, endSilence, 1500 * time.Millisecond},
+	EagernessLow:    {960 * time.Millisecond, 3 * time.Second, 6 * time.Second},
 }
 
 // defaultVoices is the voice a speech model uses when its client names none.
