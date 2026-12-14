@@ -21,6 +21,12 @@ const (
 	completeThreshold     = 0.5
 	invitedThreshold      = 0.5
 	interruptionThreshold = 0.5
+	// A turn whose speaker is waiting for a reply counts as unfinished only
+	// below brokenOffThreshold: speech recognition often ends a whole
+	// question with a comma, which makes it look less finished than it is
+	// (0.3 to 0.6 where it was seen), while a question that breaks off is
+	// far below (at most 0.13).
+	brokenOffThreshold = 0.2
 	// Speech over a reply is judged again every judgeEveryWords words.
 	judgeEveryWords = 1
 
@@ -145,13 +151,15 @@ func (s *Session) judge(r *reply, input string) {
 		if asked {
 			judgment.Complete = &complete
 		}
+		unfinished := completeThreshold
 		if invited, asked := answers[questionInvited]; asked {
 			judgment.Invited = &invited
 			if invited >= invitedThreshold {
 				wait = 0
+				unfinished = brokenOffThreshold
 			}
 		}
-		if asked && complete < completeThreshold {
+		if asked && complete < unfinished {
 			wait = r.hold
 		}
 		if addressed, asked := answers[questionAddressed]; asked {
