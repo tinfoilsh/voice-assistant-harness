@@ -434,6 +434,8 @@ function finish(reply: ReplyView, response: Response) {
 }
 
 declare const __VOICE_DEV_KEY__: string;
+declare const __VOICE_ENCLAVE__: string;
+declare const __VOICE_PROJECT__: string;
 
 /**
  * How the page reaches the harness. The page's development server relays the
@@ -441,7 +443,7 @@ declare const __VOICE_DEV_KEY__: string;
  * only. A built page connects to the enclave directly with the visitor's key.
  */
 async function transport(): Promise<Pick<AssistantOptions, "url" | "serverKey" | "credential">> {
-  const host = import.meta.env.VITE_VOICE_ENCLAVE as string | undefined;
+  const host = __VOICE_ENCLAVE__;
   const relay = `${location.origin.replace(/^http/, "ws")}/v1/voice/realtime`;
   if (!host) {
     $("where").textContent = "development: an unattested harness on this machine";
@@ -449,13 +451,16 @@ async function transport(): Promise<Pick<AssistantOptions, "url" | "serverKey" |
   }
   const { EnclaveHTTPClient } = await import("tinfoil");
   const config = import.meta.env.VITE_VOICE_CONFIG as string | undefined;
+  const repo = import.meta.env.VITE_VOICE_REPO as string | undefined;
   const trust = config
     ? ({ kind: "embeddedConfig", bytes: new TextEncoder().encode(config) } as const)
-    : ({ kind: "repoPin", repo: import.meta.env.VITE_VOICE_REPO as string } as const);
+    : repo
+      ? ({ kind: "repoPin", repo } as const)
+      : ({ kind: "projectPin", project: __VOICE_PROJECT__ } as const);
   const enclave = await EnclaveHTTPClient.create(host, trust);
   const report = await enclave.ensureVerified();
   const serverKey = sessionKey(report.verifiedFacts?.cryptoMaterialData(SESSION_KEY_ID, SESSION_KEY_FORMAT));
-  $("where").textContent = `verified enclave ${host}`;
+  $("where").textContent = trust.kind === "projectPin" ? `verified enclave ${host} (${trust.project})` : `verified enclave ${host}`;
   if (import.meta.env.DEV) return { url: relay, serverKey };
   const key = visitorKey();
   return { url: `wss://${host}/v1/voice/realtime`, serverKey, credential: () => key };

@@ -21,16 +21,27 @@ function fromOwnPage(request: IncomingMessage): boolean {
   const host = request.headers.host ?? "";
   return LOCAL_NAMES.includes(host.replace(/:\d+$/, "")) && request.headers.origin === `http://${host}`;
 }
-const harness = process.env.VOICE_HARNESS_URL ?? "http://127.0.0.1:8443";
 const key = process.env.TINFOIL_API_KEY;
 // The session key of a harness that runs outside an enclave, which no
 // attestation endorses: its public_key.pem.
 const devKeyFile = process.env.VOICE_HARNESS_PUBLIC_KEY;
 const devKey = devKeyFile ? createPublicKey(readFileSync(devKeyFile)).export({ type: "spki", format: "der" }).toString("hex") : "";
+// Without such a key the page uses an enclave, which it verifies against the
+// registry project: Tinfoil's own unless others are named.
+const PRODUCTION_ENCLAVE = "voice-harness.tinfoil.containers.tinfoil.dev";
+const PRODUCTION_PROJECT = "tinfoil/voice-harness";
+const LOCAL_HARNESS = "http://127.0.0.1:8443";
+const enclave = devKey ? "" : (process.env.VITE_VOICE_ENCLAVE ?? PRODUCTION_ENCLAVE);
+const project = process.env.VITE_VOICE_PROJECT ?? PRODUCTION_PROJECT;
+const harness = process.env.VOICE_HARNESS_URL ?? (enclave ? `https://${enclave}` : LOCAL_HARNESS);
 
 export default defineConfig({
   resolve: { alias: { "tinfoil-voice": resolve(root, "src/index.ts") } },
-  define: { __VOICE_DEV_KEY__: JSON.stringify(devKey) },
+  define: {
+    __VOICE_DEV_KEY__: JSON.stringify(devKey),
+    __VOICE_ENCLAVE__: JSON.stringify(enclave),
+    __VOICE_PROJECT__: JSON.stringify(project),
+  },
   server: {
     host: "127.0.0.1",
     proxy: {
