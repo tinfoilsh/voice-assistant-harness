@@ -10,7 +10,7 @@ A client opens the WebSocket at `/v1/voice/realtime` with the subprotocol `tinfo
 
 The events are named and shaped after [OpenAI's Realtime API](https://platform.openai.com/docs/api-reference/realtime) where the two do the same thing, so that a client written for one reads naturally for the other. It is not that API: [the differences](#differences-from-the-realtime-api) are listed below, and [internal/voice/protocol.go](internal/voice/protocol.go) defines every event and setting.
 
-The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
+The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. It also ends after 30 minutes without speech, a reply, or an event from the client other than audio, and after 12 hours; the last event then is an `error` with the code `session_ended`. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
 
 Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client sends all of its microphone's audio, speech or not, as it is captured:
 
@@ -100,7 +100,7 @@ A harness outside an enclave has no attestation: its client is given the public 
 
 ## Deployment
 
-[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller and which is the only host the enclave may reach; `VOICE_MAX_SESSIONS` bounds the sessions served at once (384 by default). A session takes about nine threads, which `pids_limit` must leave room for: the front does not survive running out of them.
+[tinfoil-config.json](tinfoil-config.json) is the measured configuration, in the canonical form that a client verifies the enclave against. A version tag builds the image, and the configuration is pinned to that image's digest. `TINFOIL_ROUTER_ENCLAVE` names the inference router, which every worker attests before it serves a caller and which is the only host the enclave may reach; `VOICE_MAX_SESSIONS` bounds the sessions served at once (384 by default). A session takes about nine threads, which `pids_limit` must leave room for: the front does not survive running out of them. `VOICE_WORKER_IDS=unique` runs every worker under a user id of its own, so that the kernel as well keeps a worker from the other workers and from the process that holds the connections ([internal/spawn](internal/spawn)); the container then starts as root (`user` `0:0`) with `cap_add` of `SETUID`, `SETGID` and `KILL`, and only the process that starts workers keeps them.
 
 ```sh
 tinfoil container create voice --config tinfoil-config.json
@@ -108,4 +108,9 @@ tinfoil container create voice --config tinfoil-config.json
 
 ## Reporting Vulnerabilities
 
-Please report security vulnerabilities by emailing [security@tinfoil.sh](mailto:security@tinfoil.sh).
+Please report security vulnerabilities by either:
+
+- Emailing [security@tinfoil.sh](mailto:security@tinfoil.sh)
+- Opening an issue on GitHub on this repository
+
+We aim to respond to (legitimate) security reports within 24 hours.

@@ -34,6 +34,11 @@ const (
 	// speakingFrom is the probability, in percent, from which a speaker
 	// counts as speaking in a frame.
 	speakingFrom = 50
+	// maxStep and maxLatency bound what the service may announce: the audio
+	// it labels at a time, of which twice as much is kept to send again, and
+	// the audio it needs before it labels.
+	maxStep    = 10 * time.Second
+	maxLatency = 30 * time.Second
 
 	eventReady    = "ready"
 	eventActivity = "activity"
@@ -214,6 +219,9 @@ func (d *diarizer) connect(ctx context.Context, ready func()) string {
 		}
 		switch event.Type {
 		case eventReady:
+			if !(event.Step > 0 && event.Step <= maxStep.Seconds() && event.Latency >= 0 && event.Latency <= maxLatency.Seconds()) {
+				return "the diarizer announced a step or a latency out of range"
+			}
 			d.mu.Lock()
 			d.heldBack = int(event.Latency*voice.InputSampleRate) + windowSamples
 			d.step = int(event.Step * voice.InputSampleRate)

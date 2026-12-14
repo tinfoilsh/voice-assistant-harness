@@ -38,6 +38,11 @@ const (
 	// AuthorizeLimit is how long a session may run before a model service
 	// has taken its credential.
 	AuthorizeLimit = 15 * time.Second
+	// IdleLimit is how long a session may go without speech, an event from
+	// its client other than audio, or a reply.
+	IdleLimit = 30 * time.Minute
+	// LifetimeLimit is how long a session may last.
+	LifetimeLimit = 12 * time.Hour
 	// maxCredentialBytes bounds a credential.
 	maxCredentialBytes = 4096
 	// AttestLimit is how long verifying the inference router may take.
@@ -53,8 +58,27 @@ var (
 	errRefused    = errors.New("the model services refused the credential")
 	errUnproven   = errors.New("no model service took the credential in time")
 	errCredential = errors.New("the credential is not one a request can carry")
+	errIdle       = errors.New("the session went too long without speech, an event or a reply")
+	errLifetime   = errors.New("the session lasted as long as a session may")
 	errPacket     = errors.New("unexpected packet from the front")
 )
+
+// Limits bound how long a session keeps its place: every session holds a
+// process and its connections to the model services for as long as it lasts.
+type Limits struct {
+	// Authorize is how long a session may run before a model service has
+	// taken its credential: until then nothing shows that its caller may
+	// use the services.
+	Authorize time.Duration
+	// Idle is how long a session may go without speech, an event from its
+	// client other than audio, or a reply.
+	Idle time.Duration
+	// Lifetime is how long a session may last.
+	Lifetime time.Duration
+}
+
+// DefaultLimits are the limits of a session in the enclave.
+var DefaultLimits = Limits{Authorize: AuthorizeLimit, Idle: IdleLimit, Lifetime: LifetimeLimit}
 
 // Services gives the model services as one caller uses them. credential
 // returns the caller's current Authorization header; accepted is called when
@@ -89,7 +113,7 @@ func Run(ctx context.Context, router string, public []byte) error {
 	if err := front.Send(link.Ready, nil); err != nil {
 		return err
 	}
-	return Serve(ctx, front, public, service.For, AuthorizeLimit)
+	return Serve(ctx, front, public, service.For, DefaultLimits)
 }
 
 // caller is the link as the transport of the caller's channel.
@@ -153,10 +177,9 @@ func (c *caller) exchange(peer []byte) ([]byte, error) {
 }
 
 // Serve runs one caller's session over the link and returns when it is over.
-// public is the enclave's key as the caller verified it. A session whose
-// credential no model service has taken within authorize is ended: until
-// then nothing shows that its caller may use the services.
-func Serve(ctx context.Context, front *link.Link, public []byte, services Services, authorize time.Duration) error {
+// public is the enclave's key as the caller verified it. A session that
+// passes one of limits is ended.
+func Serve(ctx context.Context, front *link.Link, public []byte, services Services, limits Limits) error {
 	defer front.Close()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
@@ -190,7 +213,14 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	}
 
 	out := newQueue(maxQueuedBytes)
+	idle := time.AfterFunc(limits.Idle, func() { end(errIdle) })
+	defer idle.Stop()
+	lifetime := time.AfterFunc(limits.Lifetime, func() { end(errLifetime) })
+	defer lifetime.Stop()
 	emit := func(event voice.ServerEvent) {
+		if event.Type == voice.ServerSpeechStarted || event.Type == voice.ServerResponseCreated {
+			idle.Reset(limits.Idle)
+		}
 		data, err := json.Marshal(event)
 		if err != nil {
 			return
@@ -199,7 +229,7 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 			end(errSlowCaller)
 		}
 	}
-	unproven := time.AfterFunc(authorize, func() { end(errUnproven) })
+	unproven := time.AfterFunc(limits.Authorize, func() { end(errUnproven) })
 	defer unproven.Stop()
 	model := services(func() string { return *from.credential.Load() }, func() { unproven.Stop() }, func() { end(errRefused) })
 	session := voice.NewSession(ctx, model, emit)
@@ -231,6 +261,11 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 					continue
 				}
 			}
+			// Audio alone, which a forgotten page keeps sending, does not
+			// count as use of the session.
+			if event.Type != voice.ClientAudioAppend {
+				idle.Reset(limits.Idle)
+			}
 			session.Handle(event.ClientEvent)
 		}
 	}()
@@ -244,7 +279,7 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 			}
 		case <-ctx.Done():
 			switch reason := context.Cause(ctx); reason {
-			case errSlowCaller, errRefused, errUnproven, errCredential:
+			case errSlowCaller, errRefused, errUnproven, errCredential, errIdle, errLifetime:
 				return refuse(reason.Error())
 			}
 			return nil

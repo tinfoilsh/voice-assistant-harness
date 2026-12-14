@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,9 +132,8 @@ type harness struct {
 	// is closed.
 	starts atomic.Int32
 	held   atomic.Pointer[chan struct{}]
-	// authorize is how long a session may run with a credential no service
-	// has taken.
-	authorize time.Duration
+	// limits bound how long a session keeps its place.
+	limits worker.Limits
 	// links holds the front's end of each worker's link, in the order the
 	// workers were started.
 	mu    sync.Mutex
@@ -143,18 +143,18 @@ type harness struct {
 // newHarness serves callers with workers that run in the test's process.
 func newHarness(t *testing.T, limit int) *harness {
 	t.Helper()
-	return newHarnessWithin(t, limit, worker.AuthorizeLimit)
+	return newHarnessWithin(t, limit, worker.DefaultLimits)
 }
 
-// newHarnessWithin is newHarness with sessions that end unless a service has
-// taken their credential within authorize.
-func newHarnessWithin(t *testing.T, limit int, authorize time.Duration) *harness {
+// newHarnessWithin is newHarness with sessions that end when they pass one
+// of limits.
+func newHarnessWithin(t *testing.T, limit int, limits worker.Limits) *harness {
 	t.Helper()
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, key: key, services: &services{}, authorize: authorize}
+	h := &harness{t: t, key: key, services: &services{}, limits: limits}
 	h.front = New(key, h.startWorker, limit, 1)
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
@@ -186,7 +186,7 @@ func (h *harness) startWorker() (*Worker, error) {
 			<-*held
 		}
 		if far.Send(link.Ready, nil) == nil {
-			worker.Serve(context.Background(), far, h.key.PublicKey().Bytes(), h.services.upstream, h.authorize)
+			worker.Serve(context.Background(), far, h.key.PublicKey().Bytes(), h.services.upstream, h.limits)
 		}
 	}()
 	return &Worker{Link: near, Stop: func() { far.Close() }, Gone: gone}, nil
@@ -322,6 +322,28 @@ func (c *call) turn() []voice.Item {
 	return heard
 }
 
+// keepSending sends event again and again until the function it returns is
+// called, whatever becomes of the session meanwhile.
+func (c *call) keepSending(event any, every time.Duration) (stop func()) {
+	data, _ := json.Marshal(event)
+	asked, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-asked:
+				return
+			case <-time.After(every):
+				c.caller.Write(c.ctx, data, channeltest.Piece)
+			}
+		}
+	}()
+	return func() {
+		close(asked)
+		<-stopped
+	}
+}
+
 // typed sends a typed turn.
 func (c *call) typed(words string) {
 	c.send(voice.ClientEvent{Type: voice.ClientItemCreate, Item: &voice.Item{
@@ -399,7 +421,9 @@ func TestRefusedCredentialEndsTheSession(t *testing.T) {
 }
 
 func TestSessionWhoseCredentialNoServiceTakesEnds(t *testing.T) {
-	h := newHarnessWithin(t, 4, 200*time.Millisecond)
+	limits := worker.DefaultLimits
+	limits.Authorize = 200 * time.Millisecond
+	h := newHarnessWithin(t, 4, limits)
 	c := h.open(nil)
 	c.send(start(unheardKey, ""))
 	c.await(voice.ServerSessionCreated)
@@ -414,11 +438,51 @@ func TestSessionWhoseCredentialNoServiceTakesEnds(t *testing.T) {
 	c = h.open(nil)
 	c.send(start(firstKey, ""))
 	c.await(voice.ServerSessionCreated)
-	time.Sleep(2 * h.authorize)
+	time.Sleep(2 * h.limits.Authorize)
 	c.typed("Hello")
 	c.await(voice.ServerResponseDone)
 	c.send(start("first\nline", ""))
 	if closing := c.await(voice.ServerError); closing.Error.Code != voice.CodeSessionEnded {
+		t.Fatalf("the session ended with %+v", closing.Error)
+	}
+	c.awaitClosed()
+	h.awaitRunning(0)
+}
+
+func TestSessionWithoutSpeechEventsOrRepliesEnds(t *testing.T) {
+	const idle, between = 600 * time.Millisecond, 100 * time.Millisecond
+	limits := worker.DefaultLimits
+	limits.Idle = idle
+	h := newHarnessWithin(t, 4, limits)
+	c := h.open(nil)
+	c.send(start(firstKey, `{"output_modalities":["text"]}`))
+	c.await(voice.ServerSessionCreated)
+	// Turns keep a session for longer than it may stay idle.
+	for began := time.Now(); time.Since(began) < 2*idle; time.Sleep(between) {
+		c.typed("Hello")
+		c.await(voice.ServerResponseDone)
+	}
+	// Audio alone does not: a page that was forgotten keeps sending it.
+	stop := c.keepSending(voice.ClientEvent{Type: voice.ClientAudioAppend, Audio: make([]byte, 640)}, between)
+	defer stop()
+	if closing := c.await(voice.ServerError); closing.Error.Code != voice.CodeSessionEnded || !strings.Contains(closing.Error.Message, "without speech") {
+		t.Fatalf("the session ended with %+v", closing.Error)
+	}
+	c.awaitClosed()
+	h.awaitRunning(0)
+}
+
+func TestSessionEndsWhenItHasLastedAsLongAsItMay(t *testing.T) {
+	limits := worker.DefaultLimits
+	limits.Lifetime = 600 * time.Millisecond
+	h := newHarnessWithin(t, 4, limits)
+	c := h.open(nil)
+	c.send(start(firstKey, byHand))
+	c.await(voice.ServerSessionCreated)
+	// A session in use ends too.
+	stop := c.keepSending(voice.ClientEvent{Type: voice.ClientAudioClear}, 100*time.Millisecond)
+	defer stop()
+	if closing := c.await(voice.ServerError); closing.Error.Code != voice.CodeSessionEnded || !strings.Contains(closing.Error.Message, "as long as a session may") {
 		t.Fatalf("the session ended with %+v", closing.Error)
 	}
 	c.awaitClosed()
