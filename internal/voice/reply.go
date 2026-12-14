@@ -74,6 +74,9 @@ type reply struct {
 	askAddressed bool
 	askComplete  bool
 	askInvited   bool
+	// invited is the question that tells whether the speaker is waiting for
+	// a reply: the application's, or the harness's own.
+	invited string
 	// hold is how much longer a turn that does not sound finished is given
 	// to go on, and pause how much longer one whose speaker is not waiting
 	// for a reply.
@@ -215,6 +218,10 @@ func (s *Session) startReply(item *Item, spoken bool, own *Settings) {
 		r.hold = silence.hold - silence.end
 		r.pause = silence.pause - silence.end
 		r.askInvited = r.pause > 0
+		r.invited = detection.Question
+		if r.invited == "" {
+			r.invited = fmt.Sprintf(invitedQuestion, settings.AssistantName)
+		}
 	}
 	judged := r.askAddressed || r.askComplete
 	var input string

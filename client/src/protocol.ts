@@ -19,10 +19,13 @@ export interface AudioFormat {
  * turn whose words do not sound finished is given longer to go on, and
  * `eagerness` is how soon the assistant answers: with `low`, for someone who
  * thinks aloud, it also waits a few seconds unless the words ask for a
- * reply. With `server_vad` silence alone decides.
+ * reply. `question`, with `low`, is the application's own wording of what
+ * the decision model is asked then, about the latest line of the
+ * conversation, which it reads marked `>>>`: yes when a reply should come at
+ * once. With `server_vad` silence alone decides.
  */
 export type TurnDetection =
-  | { type: "semantic_vad"; eagerness?: "low" | "medium" | "high" | "auto" }
+  | { type: "semantic_vad"; eagerness?: "low" | "medium" | "high" | "auto"; question?: string }
   | { type: "server_vad"; threshold?: number; prefix_padding_ms?: number; silence_duration_ms?: number };
 
 /** A function the model may call: the client runs it and returns its result. */

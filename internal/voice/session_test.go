@@ -1113,6 +1113,36 @@ func TestSomeoneThinkingAloudIsGivenTimeUnlessTheyAskForAReply(t *testing.T) {
 	})
 }
 
+func TestAnApplicationWordsTheQuestionAboutWaitingForAReply(t *testing.T) {
+	const own = "The user keeps a spoken journal. Is the user waiting for the companion to speak now?"
+	settings := func(detection string) string {
+		return `{"audio":{"input":{"turn_detection":` + detection + `}}}`
+	}
+	up := &stubUpstream{turns: []stubTurn{{text: "You froze."}}}
+	c := newClient(t, up, settings(`{"type":"semantic_vad","eagerness":"low","question":"`+own+`"}`))
+	c.say(up, "I just froze.")
+	c.playAll(1)
+	asked := up.judged()[0].Questions
+	if len(asked) != 2 || asked[1].Name != questionInvited || asked[1].Instructions != own {
+		t.Fatalf("questions %+v", asked)
+	}
+	if !strings.Contains(asked[0].Instructions, "finished what they wanted to say") {
+		t.Fatalf("the question about a finished sentence changed: %q", asked[0].Instructions)
+	}
+
+	for name, detection := range map[string]string{
+		"needs the eagerness low": `{"type":"semantic_vad","question":"` + own + `"}`,
+		"at most":                 `{"type":"semantic_vad","eagerness":"low","question":"` + strings.Repeat("a", maxQuestionBytes+1) + `"}`,
+		"no question":             `{"type":"server_vad","question":"` + own + `"}`,
+	} {
+		refusals := c.count(ServerError)
+		c.update(settings(detection))
+		if refused := c.next(ServerError, refusals+1); !strings.Contains(refused.Error.Message, name) {
+			t.Fatalf("%s: refused with %q", name, refused.Error.Message)
+		}
+	}
+}
+
 func TestOnlyTheLowEagernessAsksWhetherAReplyIsAwaited(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Canberra."}}}
 	c := newClient(t, up, "")
