@@ -36,6 +36,7 @@ export class Capture {
   private source: MediaStreamAudioSourceNode | undefined;
   private readonly handlers: CaptureHandlers;
   private readonly played: Played | undefined;
+  private heard: AnalyserNode | undefined;
 
   private constructor(context: AudioContext, input: AudioWorkletNode, handlers: CaptureHandlers, played: Played | undefined) {
     this.context = context;
@@ -74,6 +75,18 @@ export class Capture {
 
   get microphone(): MediaStreamTrack | undefined {
     return this.stream?.getAudioTracks()[0];
+  }
+
+  /**
+   * An analyser of what is captured, as it is sent: at 16 kHz, and after echo
+   * cancellation when the capture does that itself.
+   */
+  get analyser(): AnalyserNode {
+    if (!this.heard) {
+      this.heard = this.context.createAnalyser();
+      this.input.connect(this.heard);
+    }
+    return this.heard;
   }
 
   /** Starts or stops posting windows; `reset` restarts the resampler from silence. */

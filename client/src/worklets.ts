@@ -10,9 +10,13 @@ export const CAPTURE_WORKLET = `${ECHO_CANCELLER}
 // Capture: resamples whatever the AudioContext runs at to 16 kHz mono PCM16 and posts
 // 512-sample frames (32 ms). The same node carries the microphone and any other source.
 // With the processor option cancelEcho, a second input carries what the page plays, and the
-// echo canceller takes it out of the first.
+// echo canceller takes it out of the first. The node's output carries what was captured, as it
+// is posted, for an analyser to read: each 16 kHz sample held, HEARD_LEAD samples late so that
+// samples that come in blocks go out evenly.
 const OUT_RATE = 16000;
 const FRAME = 512;
+const HEARD_SIZE = 4096;
+const HEARD_LEAD = 512;
 const ZERO_CROSSINGS = 10;
 const PHASES = 64;
 
@@ -49,6 +53,11 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.enabled = false;
     this.levelSum = 0;
     this.levelCount = 0;
+    this.heard = new Float32Array(HEARD_SIZE);     // what was captured and is still to go out
+    this.heardAt = 0;                              // where the next sample goes out from
+    this.heardFill = 0;
+    this.heardPhase = 0;                           // how far into the sample that is going out
+    this.heardFlowing = false;
     this.canceller = options.processorOptions && options.processorOptions.cancelEcho ? new EchoCanceller() : null;
     if (this.canceller) {
       // What the page plays, resampled in step with the microphone, and one block of each.
@@ -90,6 +99,8 @@ class CaptureProcessor extends AudioWorkletProcessor {
     const clipped = Math.max(-1, Math.min(1, value));
     this.levelSum += clipped * clipped;
     this.levelCount++;
+    if (this.heardFill === HEARD_SIZE) { this.heardAt = (this.heardAt + 1) % HEARD_SIZE; this.heardFill--; }
+    this.heard[(this.heardAt + this.heardFill++) % HEARD_SIZE] = clipped;
     this.frame[this.frameFill++] = Math.round(clipped * 32767);
     if (this.frameFill === FRAME) {
       this.sent += FRAME;
@@ -101,9 +112,32 @@ class CaptureProcessor extends AudioWorkletProcessor {
     }
   }
 
-  process(inputs) {
+  // Fills the node's output with what was captured.
+  render(out) {
+    const step = OUT_RATE / sampleRate;
+    for (let i = 0; i < out.length; i++) {
+      if (!this.heardFlowing && this.heardFill >= HEARD_LEAD) this.heardFlowing = true;
+      if (this.heardFill === 0) this.heardFlowing = false;
+      if (!this.heardFlowing) { out[i] = 0; continue; }
+      out[i] = this.heard[this.heardAt];
+      this.heardPhase += step;
+      while (this.heardPhase >= 1 && this.heardFill > 0) {
+        this.heardPhase -= 1;
+        this.heardAt = (this.heardAt + 1) % HEARD_SIZE;
+        this.heardFill--;
+      }
+    }
+  }
+
+  process(inputs, outputs) {
+    this.capture(inputs);
+    if (outputs[0] && outputs[0][0]) this.render(outputs[0][0]);
+    return true;
+  }
+
+  capture(inputs) {
     const length = 128;
-    if (!this.enabled && !this.canceller) return true;
+    if (!this.enabled && !this.canceller) return;
     // An unconnected input is silence, so capture time keeps running.
     if (this.filled + length > this.history.length) {
       const from = Math.floor(this.position);
@@ -145,7 +179,6 @@ class CaptureProcessor extends AudioWorkletProcessor {
       this.readAt = this.inputFrames;
       this.port.postMessage({ type: 'echo', readings: this.canceller.readings() });
     }
-    return true;
   }
 }
 

@@ -146,6 +146,15 @@ export class VoiceAssistant {
     return this.capture?.microphone;
   }
 
+  /**
+   * An analyser of what the microphone sends or of what is played, for a page
+   * that shows the two voices. Undefined until that side's audio is prepared:
+   * playback by `unlockAudio`, the microphone by `startMicrophone`.
+   */
+  analyser(of: "microphone" | "playback"): AnalyserNode | undefined {
+    return of === "microphone" ? this.capture?.analyser : this.player?.analyser;
+  }
+
   /** The node that captured audio enters; connect another source to replay a recording. */
   async captureInput(): Promise<AudioWorkletNode> {
     return (await this.prepareCapture()).input;
