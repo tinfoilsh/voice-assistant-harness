@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/voice"
+	"github.com/tinfoilsh/voice-harness/internal/voice"
 )
 
 const (

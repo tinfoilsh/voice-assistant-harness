@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/speech"
+	"github.com/tinfoilsh/voice-harness/internal/speech"
 )
 
 const (

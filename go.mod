@@ -1,4 +1,4 @@
-module github.com/tinfoilsh/voice-assistant-harness
+module github.com/tinfoilsh/voice-harness
 
 go 1.27.5
 

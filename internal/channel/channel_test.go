@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel/channeltest"
+	"github.com/tinfoilsh/voice-harness/internal/channel"
+	"github.com/tinfoilsh/voice-harness/internal/channel/channeltest"
 )
 
 const (
