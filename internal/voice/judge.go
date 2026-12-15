@@ -122,7 +122,8 @@ func (r *reply) admitted() bool {
 // judge asks about the turn a reply answers, and then lets the reply be
 // heard or ends it unseen. A turn that does not sound finished is given
 // r.hold to go on, and one whose speaker is not waiting for a reply r.pause:
-// speech in that time ends the reply. Without a verdict a turn counts as
+// speech in that time ends the reply. The surer the decision model is, the
+// closer each wait grows to r.maxHold and r.maxPause. Without a verdict a turn counts as
 // finished and its speaker as not waiting, and it counts as meant for the
 // assistant only if it names it.
 func (s *Session) judge(r *reply, input string) {
@@ -157,16 +158,19 @@ func (s *Session) judge(r *reply, input string) {
 			if invited >= invitedThreshold {
 				wait = 0
 				unfinished = brokenOffThreshold
+			} else {
+				wait = stretch(r.pause, r.maxPause, 1-invited/invitedThreshold)
 			}
 		}
 		if asked && complete < unfinished {
-			wait = r.hold
+			wait = stretch(r.hold, r.maxHold, 1-complete/unfinished)
 		}
 		if addressed, asked := answers[questionAddressed]; asked {
 			judgment.Addressed = &addressed
 		}
 	}
 	judgment.Held = wait > 0
+	judgment.WaitMS = int(wait.Milliseconds())
 	s.mu.Lock()
 	r.judgment = judgment
 	r.markLocked("judged")
@@ -203,6 +207,13 @@ func (s *Session) judge(r *reply, input string) {
 	r.speak = true
 	s.announce(r)
 	close(r.decided)
+}
+
+// stretch is the wait from least to most for how sure, from 0 to 1, the
+// decision model is that the speaker is not done.
+func stretch(least, most time.Duration, sure float64) time.Duration {
+	sure = min(max(sure, 0), 1)
+	return least + time.Duration(sure*float64(most-least))
 }
 
 // passLocked ends a reply nothing of which was shown. Its turn stays in the

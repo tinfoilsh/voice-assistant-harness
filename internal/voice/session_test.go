@@ -1145,6 +1145,89 @@ func TestAnApplicationWordsTheQuestionAboutWaitingForAReply(t *testing.T) {
 	}
 }
 
+// sureness stands in for a decision model whose certainty differs from turn
+// to turn: the last word of the latest line picks the answers.
+func sureness(_ context.Context, request DecisionRequest) (map[string]float64, error) {
+	latest := request.Input[strings.LastIndex(request.Input, latestLine)+len(latestLine):]
+	switch {
+	case strings.HasSuffix(latest, "and"): // sure it breaks off
+		return map[string]float64{questionComplete: 0, questionInvited: 0}, nil
+	case strings.HasSuffix(latest, "um"): // half sure it breaks off
+		return map[string]float64{questionComplete: 0.25, questionInvited: 0}, nil
+	case strings.HasSuffix(latest, "froze."): // sure the speaker will go on
+		return map[string]float64{questionComplete: testYes, questionInvited: 0}, nil
+	case strings.HasSuffix(latest, "lot."): // half sure the speaker will go on
+		return map[string]float64{questionComplete: testYes, questionInvited: 0.25}, nil
+	}
+	return map[string]float64{questionComplete: testYes, questionInvited: testYes}, nil
+}
+
+func TestTheDecisionModelsCertaintyStretchesTheWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &stubUpstream{decide: sureness, turns: []stubTurn{{text: "Go on."}, {text: "Go on."}, {text: "Go on."},
+			{text: "Go on."}, {text: "Yes."}}}
+		c := newClient(t, up, `{"audio":{"input":{"turn_detection":{"type":"semantic_vad","eagerness":"low",`+
+			`"max_hold_ms":20000,"max_pause_ms":8000}}}}`)
+		silence := eagerness[EagernessLow]
+		hold, pause := silence.hold-silence.end, silence.pause-silence.end
+		maxHold, maxPause := 20*time.Second-silence.end, 8*time.Second-silence.end
+		for i, step := range []struct {
+			said string
+			want time.Duration
+		}{
+			{"I went home and", maxHold},
+			{"It was um", hold + (maxHold-hold)/2},
+			{"I just froze.", maxPause},
+			{"It was a lot.", pause + (maxPause-pause)/2},
+			{"Do you think so?", 0},
+		} {
+			began := time.Now()
+			c.say(up, step.said)
+			synctest.Wait()
+			if step.want > 0 {
+				time.Sleep(step.want - time.Millisecond)
+				synctest.Wait()
+				if c.count(ServerResponseCreated) != i {
+					t.Fatalf("%q was answered before %v: %v", step.said, step.want, c.types())
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+			}
+			created := c.next(ServerResponseCreated, i+1).Response
+			if waited := time.Since(began); waited != step.want || created.Judgment.Held != (step.want > 0) ||
+				created.Judgment.WaitMS != int(step.want.Milliseconds()) {
+				t.Fatalf("%q: after %v, want %v: %+v", step.said, waited, step.want, created.Judgment)
+			}
+			c.playAll(i + 1)
+		}
+	})
+}
+
+func TestTheLongestWaitsAreBounded(t *testing.T) {
+	settings := func(detection string) string {
+		return `{"audio":{"input":{"turn_detection":` + detection + `}}}`
+	}
+	up := &stubUpstream{}
+	c := newClient(t, up, settings(`{"type":"semantic_vad","eagerness":"low","max_hold_ms":30000,"max_pause_ms":30000}`))
+	if refusals := c.count(ServerError); refusals != 0 {
+		t.Fatalf("the longest allowed waits were refused: %v", c.types())
+	}
+	for name, detection := range map[string]string{
+		"need the eagerness low":                 `{"type":"semantic_vad","max_hold_ms":20000}`,
+		"max_hold_ms must be from 6000 to 30000": `{"type":"semantic_vad","eagerness":"low","max_hold_ms":5000}`,
+		"max_hold_ms must be from 6000":          `{"type":"semantic_vad","eagerness":"low","max_hold_ms":30001}`,
+		"max_pause_ms must be from 3000 to 6000": `{"type":"semantic_vad","eagerness":"low","max_pause_ms":2999}`,
+		"max_pause_ms must be from 3000 to 8000": `{"type":"semantic_vad","eagerness":"low","max_hold_ms":8000,"max_pause_ms":9000}`,
+		"no max_hold_ms":                         `{"type":"server_vad","max_hold_ms":20000}`,
+	} {
+		refusals := c.count(ServerError)
+		c.update(settings(detection))
+		if refused := c.next(ServerError, refusals+1); !strings.Contains(refused.Error.Message, name) {
+			t.Fatalf("%s: refused with %q", name, refused.Error.Message)
+		}
+	}
+}
+
 func TestOnlyTheLowEagernessAsksWhetherAReplyIsAwaited(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Canberra."}}}
 	c := newClient(t, up, "")
