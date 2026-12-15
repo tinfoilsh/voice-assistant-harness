@@ -7,6 +7,12 @@ const FLUSH_WAIT_MS = 300;
 const DUCKED_GAIN = 0.25;
 const DUCK_SECONDS = 0.03;
 const RESTORE_SECONDS = 0.08;
+/** The limiter behind replies that are played louder than they come: it keeps their peaks under full scale. */
+const LIMITER_THRESHOLD_DB = -6;
+const LIMITER_KNEE_DB = 0;
+const LIMITER_RATIO = 20;
+const LIMITER_ATTACK_SECONDS = 0.003;
+const LIMITER_RELEASE_SECONDS = 0.1;
 
 export interface PlayerHandlers {
   /** The first sample of a reply was rendered. */
@@ -36,16 +42,19 @@ export class Player {
   readonly context: AudioContext;
   readonly output: AudioWorkletNode;
   private readonly volume: GainNode;
+  /** The last node before the loudspeaker. */
+  private readonly last: AudioNode;
   private readonly prebufferMs: number;
   private reply = 0;
   private played = 0;
   private heard: AnalyserNode | undefined;
   private flushes: { reply: number; resolve: (played: number) => void }[] = [];
 
-  private constructor(context: AudioContext, output: AudioWorkletNode, volume: GainNode, prebufferMs: number, handlers: PlayerHandlers) {
+  private constructor(context: AudioContext, output: AudioWorkletNode, volume: GainNode, last: AudioNode, prebufferMs: number, handlers: PlayerHandlers) {
     this.context = context;
     this.output = output;
     this.volume = volume;
+    this.last = last;
     this.prebufferMs = prebufferMs;
     output.port.onmessage = (event: MessageEvent) => {
       const data = event.data as PlayerMessage;
@@ -67,8 +76,11 @@ export class Player {
    * `ownRate`: the context runs at the rate of the replies when the browser
    * allows it. A context that a microphone enters too runs at the device's
    * rate instead: not every browser resamples a microphone.
+   *
+   * `loudness`: the gain replies are played with. Above 1 a limiter follows
+   * it, which itself makes up for what it takes from the peaks.
    */
-  static async create(handlers: PlayerHandlers, prebufferMs = 200, ownRate = true): Promise<Player> {
+  static async create(handlers: PlayerHandlers, prebufferMs = 200, ownRate = true, loudness = 1): Promise<Player> {
     let context: AudioContext;
     try {
       context = new AudioContext(ownRate ? { sampleRate: OUTPUT_SAMPLE_RATE, latencyHint: "interactive" } : { latencyHint: "interactive" });
@@ -78,20 +90,35 @@ export class Player {
     await addWorklet(context, PLAYER_WORKLET);
     const output = new AudioWorkletNode(context, PLAYER_PROCESSOR, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
     const volume = context.createGain();
-    output.connect(volume).connect(context.destination);
-    return new Player(context, output, volume, prebufferMs, handlers);
+    let last: AudioNode = output.connect(volume);
+    if (loudness !== 1) {
+      const louder = context.createGain();
+      louder.gain.value = loudness;
+      last = last.connect(louder);
+    }
+    if (loudness > 1) {
+      const limiter = context.createDynamicsCompressor();
+      limiter.threshold.value = LIMITER_THRESHOLD_DB;
+      limiter.knee.value = LIMITER_KNEE_DB;
+      limiter.ratio.value = LIMITER_RATIO;
+      limiter.attack.value = LIMITER_ATTACK_SECONDS;
+      limiter.release.value = LIMITER_RELEASE_SECONDS;
+      last = last.connect(limiter);
+    }
+    last.connect(context.destination);
+    return new Player(context, output, volume, last, prebufferMs, handlers);
   }
 
   /** The node that carries what is played, at the volume it is played at. */
   get rendered(): AudioNode {
-    return this.volume;
+    return this.last;
   }
 
   /** An analyser of what is played. */
   get analyser(): AnalyserNode {
     if (!this.heard) {
       this.heard = this.context.createAnalyser();
-      this.volume.connect(this.heard);
+      this.last.connect(this.heard);
     }
     return this.heard;
   }
