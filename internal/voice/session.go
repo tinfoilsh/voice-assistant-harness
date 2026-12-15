@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,18 +88,22 @@ type segment struct {
 	err  error
 	// voices receives who spoke in the stretch; nil without a diarizer.
 	voices <-chan Voices
-	// samples counts the audio in the stretch, and ended is set once all of
-	// it is in.
+	// from is where the stretch starts in the audio the client sent, in
+	// samples. samples counts the audio in the stretch, and ended is set
+	// once all of it is in.
+	from    int
 	samples int
 	ended   bool
+	// spoke is who spoke in the stretch, once the diarizer has said.
+	spoke *Voices
 	// arrivals notes, as the recognizer sends the stretch's words, how much
 	// of its audio the recognizer had been given by then.
 	arrivals []arrival
 }
 
 // arrival is how far the words of a segment had come, in bytes of its
-// partial transcript, when samples of its audio had been sent. late is set
-// for words that came after all of it had.
+// partial transcript without the space around it, when samples of its audio
+// had been sent. late is set for words that came after all of it had.
 type arrival struct {
 	bytes   int
 	samples int
@@ -281,7 +286,7 @@ func (s *Session) audio(pcm []byte) {
 		s.turn = &turn{item: s.newItemID()}
 	}
 	if s.turn.open == nil {
-		s.turn.open = &segment{turn: s.turn, done: make(chan struct{})}
+		s.turn.open = &segment{turn: s.turn, done: make(chan struct{}), from: s.ear.from}
 		s.owners = append(s.owners, s.turn.open)
 	}
 	s.turn.open.samples += len(pcm) / 2
@@ -416,8 +421,14 @@ func (s *Session) finishTurn(t *turn) {
 		return
 	}
 	speakers := s.speakers(t)
+	segments := spokenSegments(t)
+	for index, part := range segments {
+		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1),
+			Text: part.Text, Speaker: part.Speaker, Start: &part.Start, End: &part.End})
+	}
 	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text, Speakers: speakers})
 	item := spokenItem(t.item, RoleUser, text, speakers)
+	item.Segments = segments
 	s.mu.Lock()
 	respond := s.settings.Respond
 	s.mu.Unlock()
@@ -478,6 +489,7 @@ func (s *Session) speakers(t *turn) []int {
 		case voices := <-pending.voices:
 			if voices.Err == nil {
 				stretches = append(stretches, voices)
+				pending.spoke = &voices
 			}
 		case <-timeout.C:
 			return heardSpeakers(stretches)
@@ -531,7 +543,7 @@ func (s *Session) createItem(event ClientEvent) {
 		return
 	}
 	added := *item
-	added.ID, added.Speakers = s.newItemID(), slices.Clone(item.Speakers)
+	added.ID, added.Speakers, added.Segments = s.newItemID(), slices.Clone(item.Speakers), slices.Clone(item.Segments)
 	// A reply that was cut off stays one in a conversation that is restored.
 	if added.Status != ItemIncomplete {
 		added.Status = ItemCompleted
@@ -573,7 +585,7 @@ func (s *Session) partial(delta string) {
 	heard := s.owners[0]
 	t := heard.turn
 	t.partial += delta
-	heard.arrivals = append(heard.arrivals, arrival{bytes: len(t.partial), samples: heard.samples, late: heard.ended})
+	heard.arrivals = append(heard.arrivals, arrival{bytes: len(strings.TrimSpace(t.partial)), samples: heard.samples, late: heard.ended})
 	said := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
 	words := len(strings.Fields(said))
 	over := t.over

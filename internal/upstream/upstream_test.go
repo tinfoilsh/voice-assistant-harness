@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -631,8 +632,15 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	diarizer.Append(voiced(2, 50))
 	diarizer.Append(voiced(1, 25))
 	diarizer.Append(quiet)
-	if voices := heard(t, diarizer.Commit()); !spoke(voices, 25, 50) {
+	voices := heard(t, diarizer.Commit())
+	if !spoke(voices, 25, 50) {
 		t.Fatalf("second stretch %+v", voices)
+	}
+	// Who was heard in each hundredth of a second: the second speaker, then
+	// the first, then nobody as far as the service has answered.
+	want := slices.Concat(slices.Repeat([]int8{1}, 50), slices.Repeat([]int8{0}, 25))
+	if got := voices.Frames; len(got) < len(want) || !slices.Equal(got[:len(want)], want) || slices.ContainsFunc(got[len(want):], func(speaker int8) bool { return speaker != voice.NoSpeaker }) {
+		t.Fatalf("second stretch, frame by frame: %v", got)
 	}
 	if len(service.credentials) != 1 || service.credentials[0] != testCredential {
 		t.Fatalf("the diarization service received the credentials %q", service.credentials)

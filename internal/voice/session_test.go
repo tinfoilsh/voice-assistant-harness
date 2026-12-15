@@ -98,6 +98,8 @@ type stubTranscriber struct {
 	// commits holds the audio each commit covered, in bytes.
 	commits   []int
 	committed int
+	// sent is what of the segment under way came as partial words already.
+	sent string
 }
 
 func (u *stubUpstream) Transcribe(_ context.Context, _ string, partial func(string), state func(string, string)) Transcriber {
@@ -120,8 +122,10 @@ func (t *stubTranscriber) Commit() <-chan Transcript {
 	if len(t.up.transcripts) > 0 {
 		text, t.up.transcripts = t.up.transcripts[0], t.up.transcripts[1:]
 	}
+	sent := t.sent
+	t.sent = ""
 	t.up.mu.Unlock()
-	t.partial(text)
+	t.partial(strings.TrimPrefix(text, sent))
 	final := make(chan Transcript, 1)
 	final <- Transcript{Text: text}
 	return final
@@ -1336,6 +1340,75 @@ func TestTurnsOfSeveralSpeakersNameThem(t *testing.T) {
 	c.update(`{"multiple_speakers":false}`)
 	if updated := c.next(ServerSessionUpdated, 1); updated.Session.MultipleSpeakers || !up.diarizer.closed {
 		t.Fatalf("switched off: settings %+v, diarizer closed %v", updated.Session, up.diarizer.closed)
+	}
+}
+
+// hears takes in so much of a segment's audio, after which the recognizer
+// sends the words it has by then.
+func (c *client) hears(up *stubUpstream, audio time.Duration, words string) {
+	c.session.audio(make([]byte, 2*samplesIn(audio)))
+	up.mu.Lock()
+	up.transcriber.sent += words
+	up.mu.Unlock()
+	up.transcriber.partial(words)
+}
+
+func TestWordsOfATurnAreToldApartBySpeaker(t *testing.T) {
+	// Two people in one stretch of speech: the first is heard for 1.2 s, the
+	// second from 1.4 s to 3 s.
+	frames := slices.Concat(slices.Repeat([]int8{0}, 120), slices.Repeat([]int8{NoSpeaker}, 20),
+		slices.Repeat([]int8{1}, 160), slices.Repeat([]int8{NoSpeaker}, 20))
+	up := &stubUpstream{
+		turns:       []stubTurn{{text: "Nearly."}},
+		transcripts: []string{"Is it late? Not yet."},
+		voices:      []Voices{{Seconds: []float64{1.2, 1.6}, Frames: frames}},
+	}
+	c := newClient(t, up, manySpeakers)
+	c.session.hearing.Lock()
+	// The recognizer sends a word's first piece wordStartLag after the word
+	// began and its last wordEndLag after it ended: "Is" begins 70 ms into
+	// the stretch and "it" ends at 300 ms, "late?" lasts from 770 ms to 1 s
+	// and "Not" from 1.51 s to 1.74 s. "yet." comes once the stretch has
+	// ended, 320 ms of silence after its speech.
+	c.hears(up, wordEndLag+300*time.Millisecond, "Is it")
+	c.hears(up, 700*time.Millisecond, " late?")
+	c.hears(up, 740*time.Millisecond, " Not")
+	c.session.audio(make([]byte, 2*samplesIn(700*time.Millisecond)))
+	c.session.endTurn()
+	c.session.hearing.Unlock()
+	c.playAll(1)
+
+	want := []Segment{{Speaker: 1, Text: "Is it late?", Start: 0.07, End: 1}, {Speaker: 2, Text: "Not yet.", Start: 1.51, End: 2.89}}
+	for index, part := range want {
+		told := c.next(ServerTranscriptSegment, index+1)
+		if told.Text != part.Text || told.Speaker != part.Speaker || *told.Start != part.Start || *told.End != part.End || told.ItemID != "item_1" {
+			t.Fatalf("part %d: %+v from %v to %v", index+1, told, *told.Start, *told.End)
+		}
+	}
+	if said := c.next(ServerTranscriptCompleted, 1); said.Transcript != "Is it late? Not yet." || !slices.Equal(said.Speakers, []int{2, 1}) {
+		t.Fatalf("the turn: %+v", said)
+	}
+	if kept := c.items()[0]; !slices.Equal(kept.Segments, want) {
+		t.Fatalf("the turn was kept as %+v", kept)
+	}
+	if read := content(up.requests[0].Messages[1:]); !slices.Equal(read, []string{"user:Speaker 1: Is it late?\nSpeaker 2: Not yet."}) {
+		t.Fatalf("the model read %q", read)
+	}
+}
+
+func TestAWordTakesTheVoiceNearestToItWhenNoneIsHeardInIt(t *testing.T) {
+	// The first speaker is heard in the first half second only, the second
+	// most of all but nowhere in these three seconds.
+	voices := Voices{Seconds: []float64{0.5, 2}, Frames: slices.Concat(slices.Repeat([]int8{0}, 50), slices.Repeat([]int8{NoSpeaker}, 250))}
+	words := []spokenWord{
+		{text: "near", start: samplesIn(time.Second), end: samplesIn(1200 * time.Millisecond)},
+		{text: "far", start: samplesIn(2300 * time.Millisecond), end: samplesIn(2500 * time.Millisecond)},
+	}
+	attribute(words, voices)
+	// 700 ms from the first speaker's voice is within reach; 2 s is not, and
+	// the word goes to who spoke most in the stretch.
+	if words[0].speaker != 1 || words[1].speaker != 2 {
+		t.Fatalf("the words went to speakers %d and %d", words[0].speaker, words[1].speaker)
 	}
 }
 
