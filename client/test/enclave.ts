@@ -5,6 +5,10 @@ import type { Socket } from "../src/connection.js";
 const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
 export const FRAME_BYTES = 65518;
+/** WebSocket close codes of the harness: it refused the handshake, or it is full. */
+export const REFUSED = 1008;
+export const BUSY = 1013;
+const CLOSED = 3;
 export const CREATED = { type: "session.created", session: { assistant_name: "Kevin" } };
 
 export type Received = { type: string; credential?: string; session?: unknown; audio?: string; item?: unknown };
@@ -31,7 +35,7 @@ export class Enclave {
       onclose: null,
       send: (data) => queueMicrotask(() => this.take(data)),
       close: () => {
-        (socket as { readyState: number }).readyState = 3;
+        (socket as { readyState: number }).readyState = CLOSED;
       },
     };
     this.client = socket;
@@ -50,7 +54,7 @@ export class Enclave {
       try {
         handshake.readMessage(message);
       } catch {
-        this.close("the Noise handshake failed");
+        this.close(REFUSED);
         return;
       }
       this.deliver(handshake.writeMessage());
@@ -80,8 +84,19 @@ export class Enclave {
     this.deliver(message);
   }
 
-  close(reason: string): void {
-    this.client.onclose?.({ reason });
+  /** Delivers a text frame, which a channel of sealed messages never carries. */
+  text(message: string): void {
+    this.client.onmessage?.({ data: message });
+  }
+
+  /** Closes the connection as a WebSocket does, with a code and a reason in words. */
+  close(code?: number, reason = ""): void {
+    this.client.onclose?.({ code, reason } as { code?: number });
+  }
+
+  /** Whether the client closed its socket. */
+  get left(): boolean {
+    return this.client.readyState === CLOSED;
   }
 }
 

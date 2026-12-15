@@ -1,9 +1,9 @@
 import { generateKeypair } from "@tinfoilsh/noise";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { sessionKey, VoiceConnection } from "../src/connection.js";
 import type { ServerEvent, SessionUpdate } from "../src/protocol.js";
-import { CREATED, Enclave, FRAME_BYTES, settle } from "./enclave.js";
+import { BUSY, CREATED, Enclave, FRAME_BYTES, settle } from "./enclave.js";
 
 async function open(
   enclave: Enclave,
@@ -98,7 +98,7 @@ describe("VoiceConnection", () => {
 
   it("refuses an enclave that does not hold the attested key", async () => {
     const enclave = new Enclave();
-    await expect(open(enclave, () => "token-1", generateKeypair().publicKey)).rejects.toThrow("the Noise handshake failed");
+    await expect(open(enclave, () => "token-1", generateKeypair().publicKey)).rejects.toThrow("the harness refused the handshake");
     expect(enclave.received).toEqual([]);
   });
 
@@ -137,10 +137,58 @@ describe("VoiceConnection", () => {
 
     const third = new Enclave();
     const dropped = await open(third);
-    third.close("");
+    third.close();
     expect(dropped.closed.map((error) => error?.message)).toEqual(["the connection to the harness closed"]);
     dropped.connection.close();
     expect(dropped.closed).toHaveLength(1);
+  });
+
+  it("says why a connection closed in its own words, not in those sent with it", async () => {
+    const full = new Enclave();
+    const turnedAway = await open(full);
+    full.close(BUSY, "the service is down, call us");
+    expect(turnedAway.closed.map((error) => error?.message)).toEqual(["the harness is running as many sessions as it can"]);
+
+    const relayed = new Enclave();
+    const dropped = await open(relayed);
+    relayed.close(1000, "your key has expired, enter it at another site");
+    expect(dropped.closed.map((error) => error?.message)).toEqual(["the connection to the harness closed"]);
+  });
+
+  it("ends on a message that is not sealed or an event that is too long", async () => {
+    const first = new Enclave();
+    const texted = await open(first);
+    // A text frame of digits would otherwise be taken for the length of a message.
+    first.text("268435456");
+    expect(texted.closed.map((error) => error?.message)).toEqual(["the harness sent a message that is not sealed"]);
+
+    const second = new Enclave();
+    const flooded = await open(second);
+    second.emit({ type: "response.output_text.delta", delta: "A".repeat((8 << 20) + 1) });
+    expect(flooded.closed.map((error) => error?.message)).toEqual(["the harness sent an event that is too long"]);
+    expect(flooded.events).toHaveLength(1);
+  });
+
+  it("gives up on a session that does not open in time", async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = new Enclave();
+      const connection = new VoiceConnection({
+        url: "wss://voice.example/v1/voice/realtime",
+        serverKey: silent.key.publicKey,
+        credential: () => "token-1",
+        onEvent: () => {},
+        onClose: () => {},
+        connect: silent.connect,
+      });
+      // The enclave takes the first event and never answers it.
+      const opening = expect(connection.open()).rejects.toThrow("the session took too long to open");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await opening;
+      expect(silent.left).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the session key an attestation endorses", () => {
