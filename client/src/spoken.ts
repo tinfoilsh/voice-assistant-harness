@@ -81,12 +81,17 @@ export class SpokenText {
   /** The words of each item that `playedMs` of the reply's audio have reached, the word under way included. */
   at(playedMs: number): Spoken[] {
     const reached = new Map<Words, number>();
+    // Items whose last word reached was said to its end: the next word has not begun.
+    const ended = new Set<Words>();
     let knownMs = 0;
     for (const segment of this.segments) {
       knownMs = Math.max(knownMs, segment.endMs);
       if (playedMs < segment.startMs) continue;
       const share = segment.endMs > segment.startMs ? Math.min(1, (playedMs - segment.startMs) / (segment.endMs - segment.startMs)) : 1;
       reached.set(segment.words, segment.from + Math.floor((segment.to - segment.from) * share));
+      // Between two sentences the harness leaves a pause that belongs to neither.
+      if (share === 1) ended.add(segment.words);
+      else ended.delete(segment.words);
     }
     // Audio after the last known sentence: the words not placed yet, at the
     // assumed rate while audio still arrives, spread over it once it has.
@@ -99,6 +104,7 @@ export class SpokenText {
         const rest = words.text.length - words.placed;
         if (rest === 0) continue;
         reached.set(words, words.placed + Math.min(rest, Math.floor(chars)));
+        ended.delete(words);
         chars -= rest;
         if (chars < 0) break;
       }
@@ -107,7 +113,7 @@ export class SpokenText {
     for (const words of this.items) {
       const at = reached.get(words);
       if (at === undefined) continue;
-      const wordEnd = words.text.slice(at).search(/\s/);
+      const wordEnd = ended.has(words) ? 0 : words.text.slice(at).search(/\s/);
       spoken.push({ item_id: words.id, text: words.text.slice(0, wordEnd < 0 ? words.text.length : at + wordEnd) });
     }
     return spoken;
