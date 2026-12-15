@@ -23,8 +23,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/front"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/link"
+	"github.com/tinfoilsh/voice-harness/internal/front"
+	"github.com/tinfoilsh/voice-harness/internal/link"
 )
 
 const (

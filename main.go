@@ -1,4 +1,4 @@
-// Command voice-assistant-harness serves spoken conversations from inside
+// Command voice-harness serves spoken conversations from inside
 // an enclave: it turns a caller's speech into a reply that is spoken back,
 // using model services it reaches through the attested inference router.
 //
@@ -24,11 +24,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/confine"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/front"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/spawn"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/worker"
+	"github.com/tinfoilsh/voice-harness/internal/channel"
+	"github.com/tinfoilsh/voice-harness/internal/confine"
+	"github.com/tinfoilsh/voice-harness/internal/front"
+	"github.com/tinfoilsh/voice-harness/internal/spawn"
+	"github.com/tinfoilsh/voice-harness/internal/worker"
 )
 
 const (

@@ -18,9 +18,9 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/link"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/worker"
+	"github.com/tinfoilsh/voice-harness/internal/channel"
+	"github.com/tinfoilsh/voice-harness/internal/link"
+	"github.com/tinfoilsh/voice-harness/internal/worker"
 )
 
 const (

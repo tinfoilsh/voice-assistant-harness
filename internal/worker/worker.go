@@ -19,11 +19,11 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/confine"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/link"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/upstream"
-	"github.com/tinfoilsh/voice-assistant-harness/internal/voice"
+	"github.com/tinfoilsh/voice-harness/internal/channel"
+	"github.com/tinfoilsh/voice-harness/internal/confine"
+	"github.com/tinfoilsh/voice-harness/internal/link"
+	"github.com/tinfoilsh/voice-harness/internal/upstream"
+	"github.com/tinfoilsh/voice-harness/internal/voice"
 )
 
 const (

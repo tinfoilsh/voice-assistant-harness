@@ -1,4 +1,4 @@
-/voice-assistant-harness
+/voice-harness
 *.test
 *.out
 __pycache__/

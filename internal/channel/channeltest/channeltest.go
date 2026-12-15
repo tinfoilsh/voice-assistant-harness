@@ -10,7 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/channel"
+	"github.com/tinfoilsh/voice-harness/internal/channel"
 )
 
 const (

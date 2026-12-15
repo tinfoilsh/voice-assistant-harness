@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/tinfoilsh/voice-assistant-harness/internal/vad"
+	"github.com/tinfoilsh/voice-harness/internal/vad"
 )
 
 const (
