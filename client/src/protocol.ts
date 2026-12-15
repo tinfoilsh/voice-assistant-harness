@@ -57,6 +57,13 @@ export interface Session {
   output_modalities: ["audio"] | ["text"];
   /** The most tokens a reply may have, from 1 to 4096; a model that thinks has an allowance for it on top. */
   max_output_tokens: number;
+  /**
+   * What the session is told on top of a reply: what the decision model found
+   * about the turn it answers (`judgment`), and what was heard of it and how
+   * long its steps took (`metrics`). For someone who studies a conversation;
+   * these change more freely than the rest.
+   */
+  include: ("response.judgment" | "response.metrics")[];
   audio: {
     input: {
       format: AudioFormat;
@@ -71,6 +78,12 @@ export interface Session {
        * control of its own. Not in the Realtime API.
        */
       gain_control: { type: "auto" } | null;
+      /**
+       * Tells the people who speak apart by their voices: a spoken turn then
+       * comes in the parts that one speaker said each. `model` may be left
+       * out. Not in the Realtime API.
+       */
+      diarization: { model: string } | null;
     };
     /** The voice: the speech model, one of its voices, and the playback speed. */
     output: { format: AudioFormat; model: string; voice: string; speed: number };
@@ -78,11 +91,6 @@ export interface Session {
   // The settings below are not in the Realtime API.
   /** What people call the assistant. */
   assistant_name: string;
-  /**
-   * Tell the people who speak apart by their voices: each spoken turn names
-   * its speakers, numbered in the order they were first heard.
-   */
-  multiple_speakers: boolean;
   /**
    * When a spoken turn is answered: always, only when it is meant for the
    * assistant (for several people in a room), or only on `response.create`.
@@ -107,24 +115,29 @@ export type ResponseUpdate = DeepPartial<Pick<Session, "instructions" | "model" 
   audio?: { output?: Partial<Session["audio"]["output"]> };
 };
 
+/**
+ * A part of a spoken turn that one speaker said: where two people alternate
+ * it may be a single word. `speaker` is the speaker's label, which the
+ * language model reads before the words: "Speaker 1" for the first voice the
+ * diarizer heard, a name when a client that knows it supplies the item, and
+ * missing when the speaker is not known. `start` and `end` are where the
+ * part is in the audio the client has sent, in seconds; the recognizer gives
+ * no times, so they are estimates.
+ */
+export interface Segment {
+  speaker?: string;
+  text: string;
+  start: number;
+  end: number;
+}
+
 /** Words of a message: `text` when they were typed or written, `transcript` when they were spoken. */
 export interface Content {
   type: "input_text" | "input_audio" | "output_text" | "output_audio";
   text?: string;
   transcript?: string;
-}
-
-/**
- * A part of a spoken turn that one speaker said: where two people alternate
- * it may be a single word. `speaker` is missing when the speaker is not
- * known. `start` and `end` are where it is in the audio the client has sent,
- * in seconds; the recognizer gives no times, so they are estimates.
- */
-export interface Segment {
-  speaker?: number;
-  text: string;
-  start: number;
-  end: number;
+  /** A spoken turn's transcript as the parts that one speaker said each, when its speakers were told apart. Not in the Realtime API. */
+  segments?: Segment[];
 }
 
 /** One entry of a conversation, as it was heard. */
@@ -136,10 +149,6 @@ export type Item =
       /** `incomplete`: a reply that was cut off; its words end where playback stopped. */
       status?: "completed" | "incomplete" | "in_progress";
       content: Content[];
-      /** Who spoke in a spoken turn, the one who spoke most first. Not in the Realtime API. */
-      speakers?: number[];
-      /** A spoken turn as the parts that one speaker said each, when its speakers were told apart. Not in the Realtime API. */
-      segments?: Segment[];
     }
   | { id?: string; type: "function_call"; status?: string; call_id: string; name: string; arguments: string }
   | { id?: string; type: "function_call_output"; status?: string; call_id: string; output: string };
@@ -229,10 +238,10 @@ export type ServerEvent =
   /** A turn ended. */
   | { type: "input_audio_buffer.committed"; item_id: string }
   | { type: "conversation.item.input_audio_transcription.delta"; item_id: string; delta: string }
-  /** A part of a turn that one speaker said, before the turn's `completed`; `speaker` is a number here, counted like `speakers`. */
-  | ({ type: "conversation.item.input_audio_transcription.segment"; item_id: string; id: string } & Segment)
-  /** The words of a turn; an empty transcript means nothing was said. `speakers` is not in the Realtime API. */
-  | { type: "conversation.item.input_audio_transcription.completed"; item_id: string; transcript?: string; speakers?: number[] }
+  /** A part of a turn that one speaker said, before the turn's `completed`. */
+  | ({ type: "conversation.item.input_audio_transcription.segment"; item_id: string; content_index: number; id: string } & Segment)
+  /** The words of a turn; an empty transcript means nothing was said. */
+  | { type: "conversation.item.input_audio_transcription.completed"; item_id: string; transcript?: string }
   | { type: "conversation.item.input_audio_transcription.failed"; item_id: string; error: ErrorDetail }
   /** An item is part of the conversation, as it was heard. */
   | { type: "conversation.item.done"; item: Item }
