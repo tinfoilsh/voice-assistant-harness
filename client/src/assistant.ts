@@ -50,6 +50,13 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   /** The session ended; `error` is set unless the page closed it. */
   onClose?: (error?: Error) => void;
   onLevel?: (rms: number) => void;
+  /**
+   * The audio as it is sent to the harness, 16 kHz samples a frame at a
+   * time: for a page that keeps a recording of its own. The places the
+   * harness names in the audio (`audio_start_ms`, a segment's `start`) are
+   * places in what this was called with.
+   */
+  onAudio?: (pcm: Int16Array) => void;
   onMicrophoneEnded?: () => void;
   /** With `echoCancellation: "own"`: what the canceller tells of its work, about once a second. */
   onEcho?: (readings: EchoReadings) => void;
@@ -242,6 +249,7 @@ export class VoiceAssistant {
           if (!this.listening) return;
           this.connection.send({ type: "input_audio_buffer.append", audio: encodePCM(pcm) });
           this.audioSentMs += (pcm.length * 1000) / INPUT_SAMPLE_RATE;
+          this.options.onAudio?.(pcm);
         },
         onLevel: this.options.onLevel,
         onMicrophoneEnded: () => {
