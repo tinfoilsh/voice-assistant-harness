@@ -111,6 +111,52 @@ describe("capture", () => {
     expect(decibels(power(out, 2, SECONDS - 0.1) / power(heard, 2, SECONDS - 0.1))).toBeLessThan(-40);
   });
 
+  /** Runs capture at 48 kHz and returns what its node puts out. */
+  function output(microphone: Float32Array, played: Float32Array | undefined, enabled: boolean): Float32Array {
+    const processor = load(CAPTURE_WORKLET, CAPTURE_PROCESSOR, 48000, { processorOptions: { cancelEcho: played !== undefined } });
+    if (enabled) send(processor, { type: "enable", on: true, reset: true });
+    const out = new Float32Array(microphone.length);
+    for (let from = 0; from + QUANTUM <= microphone.length; from += QUANTUM) {
+      const inputs = [[microphone.subarray(from, from + QUANTUM)]];
+      if (played) inputs.push([played.subarray(from, from + QUANTUM)]);
+      processor.process(inputs, [[out.subarray(from, from + QUANTUM)]]);
+    }
+    return out;
+  }
+
+  it("puts out what it captures, for an analyser to read", () => {
+    const hertz = 1000;
+    const out = output(tone(hertz, 48000, 96000), undefined, true);
+    // The same tone a little late: find how late, then compare.
+    let best = 0;
+    for (let late = 1500; late < 2100; late++) {
+      const expected = tone(hertz, 48000, 48000, late);
+      let cross = 0;
+      let mine = 0;
+      let theirs = 0;
+      for (let i = 0; i < 48000; i++) {
+        const sample = out[48000 + i]!;
+        cross += sample * expected[(48000 + i) % 48000]!;
+        mine += sample * sample;
+        theirs += expected[i]! ** 2;
+      }
+      best = Math.max(best, cross / Math.sqrt(mine * theirs));
+    }
+    expect(best).toBeGreaterThan(0.95);
+  });
+
+  it("puts out nothing while capture is off", () => {
+    const out = output(tone(1000, 48000, 48000), undefined, false);
+    expect(out.every((sample) => sample === 0)).toBe(true);
+  });
+
+  it("puts out nothing of the page's own voice once its echo is learned", () => {
+    const microphone = tripled(heard);
+    const out = output(microphone, tripled(assistant), true);
+    const level = (signal: Float32Array) => signal.subarray(2 * 48000).reduce((sum, sample) => sum + sample * sample, 0);
+    expect(decibels(level(out) / level(microphone))).toBeLessThan(-40);
+  });
+
   it("goes on learning the echo while capture is off, and posts nothing then", () => {
     const processor = load(CAPTURE_WORKLET, CAPTURE_PROCESSOR, 48000, { processorOptions: { cancelEcho: true } });
     const microphone = tripled(heard);

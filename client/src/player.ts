@@ -39,6 +39,7 @@ export class Player {
   private readonly prebufferMs: number;
   private reply = 0;
   private played = 0;
+  private heard: AnalyserNode | undefined;
   private flushes: { reply: number; resolve: (played: number) => void }[] = [];
 
   private constructor(context: AudioContext, output: AudioWorkletNode, volume: GainNode, prebufferMs: number, handlers: PlayerHandlers) {
@@ -84,6 +85,15 @@ export class Player {
   /** The node that carries what is played, at the volume it is played at. */
   get rendered(): AudioNode {
     return this.volume;
+  }
+
+  /** An analyser of what is played. */
+  get analyser(): AnalyserNode {
+    if (!this.heard) {
+      this.heard = this.context.createAnalyser();
+      this.volume.connect(this.heard);
+    }
+    return this.heard;
   }
 
   /** Whether the browser lets the page play audio yet. */
