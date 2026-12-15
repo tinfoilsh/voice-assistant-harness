@@ -1,93 +1,9 @@
-import { generateKeypair, Handshake, type Transport } from "@tinfoilsh/noise";
+import { generateKeypair } from "@tinfoilsh/noise";
 import { describe, expect, it } from "vitest";
 
-import { sessionKey, VoiceConnection, type Socket } from "../src/connection.js";
+import { sessionKey, VoiceConnection } from "../src/connection.js";
 import type { ServerEvent, SessionUpdate } from "../src/protocol.js";
-
-const PROTOCOL = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
-const PROLOGUE = new TextEncoder().encode("tinfoil realtime session v1");
-const FRAME_BYTES = 65518;
-const CREATED = { type: "session.created", session: { assistant_name: "Kevin" } };
-
-type Received = { type: string; credential?: string; session?: unknown; audio?: string; item?: unknown };
-
-/** Stands in for the enclave: the answering end of the channel over a socket in memory. */
-class Enclave {
-  readonly key = generateKeypair();
-  readonly received: Received[] = [];
-  /** Sealed messages as they crossed the network. */
-  readonly wire: Uint8Array[] = [];
-  protocol = "";
-  private transport: Transport | undefined;
-  private parts: Uint8Array[] = [];
-  private client!: Socket;
-
-  connect = (_url: string, protocol: string): Socket => {
-    this.protocol = protocol;
-    const socket: Socket = {
-      binaryType: "",
-      readyState: 1,
-      bufferedAmount: 0,
-      onopen: null,
-      onmessage: null,
-      onclose: null,
-      send: (data) => queueMicrotask(() => this.take(data)),
-      close: () => {
-        (socket as { readyState: number }).readyState = 3;
-      },
-    };
-    this.client = socket;
-    queueMicrotask(() => socket.onopen?.({}));
-    return socket;
-  };
-
-  private deliver(message: Uint8Array): void {
-    this.client.onmessage?.({ data: message.buffer });
-  }
-
-  private take(message: Uint8Array): void {
-    this.wire.push(message);
-    if (!this.transport) {
-      const handshake = Handshake.responder({ protocol: PROTOCOL, prologue: PROLOGUE, staticPrivateKey: this.key.privateKey });
-      try {
-        handshake.readMessage(message);
-      } catch {
-        this.close("the Noise handshake failed");
-        return;
-      }
-      this.deliver(handshake.writeMessage());
-      this.transport = handshake.intoTransport();
-      return;
-    }
-    const frame = this.transport.readMessage(message);
-    this.parts.push(frame.subarray(1));
-    if (frame[0] !== 1) return;
-    const text = this.parts.map((part) => new TextDecoder().decode(part)).join("");
-    this.parts = [];
-    this.received.push(JSON.parse(text) as Received);
-  }
-
-  /** Sends an event in pieces of at most `size` bytes. */
-  emit(event: object, size = FRAME_BYTES): void {
-    const data = new TextEncoder().encode(JSON.stringify(event));
-    for (let at = 0; ; at += size) {
-      const last = at + size >= data.length;
-      const frame = new Uint8Array([last ? 1 : 0, ...data.subarray(at, at + size)]);
-      this.deliver(this.transport!.writeMessage(frame));
-      if (last) return;
-    }
-  }
-
-  raw(message: Uint8Array): void {
-    this.deliver(message);
-  }
-
-  close(reason: string): void {
-    this.client.onclose?.({ reason });
-  }
-}
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+import { CREATED, Enclave, FRAME_BYTES, settle } from "./enclave.js";
 
 async function open(
   enclave: Enclave,
