@@ -91,13 +91,16 @@ type Front struct {
 	idle chan *Worker
 	// startLimit is how long a caller has to send its first message.
 	startLimit time.Duration
+	// farewell is how long a caller has to take what its worker left for it
+	// when it ended.
+	farewell time.Duration
 }
 
 // New returns a front that runs at most limit sessions at once and keeps
 // spare workers ready for the next callers. key is the enclave's key for the
 // callers' channels.
 func New(key *ecdh.PrivateKey, start func() (*Worker, error), limit, spare int) *Front {
-	return &Front{key: key, start: start, spare: spare, slots: make(chan struct{}, limit), idle: make(chan *Worker), startLimit: worker.StartLimit}
+	return &Front{key: key, start: start, spare: spare, slots: make(chan struct{}, limit), idle: make(chan *Worker), startLimit: worker.StartLimit, farewell: worker.FarewellLimit}
 }
 
 // Run keeps the spare workers until ctx ends.
@@ -232,6 +235,20 @@ func (f *Front) realtime(w http.ResponseWriter, r *http.Request) {
 		stop()
 		for err == nil && kind == websocket.MessageBinary && worker.Link.Send(link.Message, message) == nil {
 			kind, message, err = socket.Read(ctx)
+		}
+	}()
+	// A caller that reads slowly does not keep the place of a worker that
+	// is gone.
+	go func() {
+		select {
+		case <-worker.Gone:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-time.After(f.farewell):
+			cancel()
+		case <-ctx.Done():
 		}
 	}()
 	go func() {

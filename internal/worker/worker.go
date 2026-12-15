@@ -47,6 +47,9 @@ const (
 	// as a client does that sends a recording or what it kept while its
 	// connection stalled.
 	AheadLimit = 30 * time.Second
+	// FarewellLimit is how long a caller has to take what a session that is
+	// over still holds for it.
+	FarewellLimit = 5 * time.Second
 	// maxCredentialBytes bounds a credential.
 	maxCredentialBytes = 4096
 	// AttestLimit is how long verifying the inference router may take.
@@ -83,10 +86,14 @@ type Limits struct {
 	// it the session's events wait for the clock, so that no session has
 	// more audio heard than a few microphones would send.
 	Ahead time.Duration
+	// Farewell is how long a caller has to take what a session that is over
+	// still holds for it: a caller that reads slowly keeps its place no
+	// longer than that.
+	Farewell time.Duration
 }
 
 // DefaultLimits are the limits of a session in the enclave.
-var DefaultLimits = Limits{Authorize: AuthorizeLimit, Idle: IdleLimit, Lifetime: LifetimeLimit, Ahead: AheadLimit}
+var DefaultLimits = Limits{Authorize: AuthorizeLimit, Idle: IdleLimit, Lifetime: LifetimeLimit, Ahead: AheadLimit, Farewell: FarewellLimit}
 
 // Services gives the model services as one caller uses them. credential
 // returns the caller's current Authorization header; accepted is called when
@@ -191,6 +198,9 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	defer front.Close()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
+	// Writing to a caller that reads slowly waits for it, whatever ended the
+	// session: closing the link ends that wait.
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(limits.Farewell, func() { front.Close() }) })()
 
 	from := &caller{link: front}
 	var start *time.Timer

@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -134,6 +136,8 @@ type harness struct {
 	held   atomic.Pointer[chan struct{}]
 	// limits bound how long a session keeps its place.
 	limits worker.Limits
+	// client opens the callers' connections, when it is not the default one.
+	client *http.Client
 	// links holds the front's end of each worker's link, in the order the
 	// workers were started.
 	mu    sync.Mutex
@@ -225,7 +229,7 @@ type call struct {
 func (h *harness) dial(header http.Header, protocols ...string) (*websocket.Conn, context.Context, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	h.t.Cleanup(cancel)
-	socket, response, err := websocket.Dial(ctx, h.url, &websocket.DialOptions{HTTPHeader: header, Subprotocols: protocols})
+	socket, response, err := websocket.Dial(ctx, h.url, &websocket.DialOptions{HTTPClient: h.client, HTTPHeader: header, Subprotocols: protocols})
 	if err != nil {
 		if response != nil {
 			h.t.Logf("dial returned HTTP %d", response.StatusCode)
@@ -446,6 +450,32 @@ func TestSessionWhoseCredentialNoServiceTakesEnds(t *testing.T) {
 		t.Fatalf("the session ended with %+v", closing.Error)
 	}
 	c.awaitClosed()
+	h.awaitRunning(0)
+}
+
+// smallBuffer has a caller's socket hold little of what the caller has not
+// read, so that the rest stays with the harness.
+func smallBuffer(_, _ string, raw syscall.RawConn) error {
+	const bytes = 4096
+	return raw.Control(func(descriptor uintptr) {
+		syscall.SetsockoptInt(int(descriptor), syscall.SOL_SOCKET, syscall.SO_RCVBUF, bytes)
+	})
+}
+
+func TestCallerThatDoesNotReadLosesItsPlaceWhenItsSessionEnds(t *testing.T) {
+	limits := worker.DefaultLimits
+	limits.Authorize, limits.Farewell = 200*time.Millisecond, 100*time.Millisecond
+	h := newHarnessWithin(t, 1, limits)
+	h.front.farewell = limits.Farewell
+	h.client = &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{Control: smallBuffer}).DialContext}}
+	// Settings that come back in megabytes with every answer, from a caller
+	// whose credential no service takes and who reads none of the answers.
+	settings, _ := json.Marshal(map[string]any{"instructions": strings.Repeat("a", 2<<20)})
+	c := h.open(nil)
+	c.send(start(unheardKey, string(settings)))
+	for range 3 {
+		c.send(start("", `{"assistant_name":"Ada"}`))
+	}
 	h.awaitRunning(0)
 }
 
