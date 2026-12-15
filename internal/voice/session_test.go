@@ -98,6 +98,8 @@ type stubTranscriber struct {
 	// commits holds the audio each commit covered, in bytes.
 	commits   []int
 	committed int
+	// peak is the highest sample of the audio appended last.
+	peak int
 	// sent is what of the segment under way came as partial words already.
 	sent string
 }
@@ -109,8 +111,10 @@ func (u *stubUpstream) Transcribe(_ context.Context, _ string, partial func(stri
 }
 
 func (t *stubTranscriber) Append(pcm []byte) {
+	_, peak := levelOf(pcm)
 	t.up.mu.Lock()
 	t.appended += len(pcm)
+	t.peak = peak
 	t.up.mu.Unlock()
 }
 
@@ -800,6 +804,7 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 		"function":            `{"tools":[{"type":"function"}]}`,
 		"output_modalities":   `{"output_modalities":["audio","text"]}`,
 		"max_output_tokens":   `{"max_output_tokens":4097}`,
+		"gain_control":        `{"audio":{"input":{"gain_control":{"type":"loud"}}}}`,
 	} {
 		before := c.count(ServerError)
 		c.update(settings)

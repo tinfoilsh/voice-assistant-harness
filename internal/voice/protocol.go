@@ -251,6 +251,14 @@ type AudioInput struct {
 	// TurnDetection is how the session finds the caller's turns in the
 	// audio. Without it the client ends each turn with a commit.
 	TurnDetection *TurnDetection `json:"turn_detection"`
+	// GainControl, when set, raises the audio of a quiet microphone before
+	// anything else hears it. Not in the Realtime API.
+	GainControl *GainControl `json:"gain_control"`
+}
+
+// GainControl is how quiet audio is raised: its Type is GainAuto.
+type GainControl struct {
+	Type string `json:"type"`
 }
 
 type Format struct {
@@ -329,6 +337,8 @@ type AudioInputUpdate struct {
 	// TurnDetection replaces the whole setting; null switches turn detection
 	// off.
 	TurnDetection json.RawMessage `json:"turn_detection"`
+	// GainControl replaces the whole setting; null switches it off.
+	GainControl json.RawMessage `json:"gain_control"`
 }
 
 type TranscriptionUpdate struct {

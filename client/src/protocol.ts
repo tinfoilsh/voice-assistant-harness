@@ -64,6 +64,13 @@ export interface Session {
       transcription: { model: string };
       /** `null`: the client ends each turn with `input_audio_buffer.commit`. */
       turn_detection: TurnDetection | null;
+      /**
+       * Raises the audio of a quiet microphone before anything hears it: one
+       * gain for the session, found from how loud the sound in the audio is.
+       * For a microphone far from the people who speak, or one without a gain
+       * control of its own. Not in the Realtime API.
+       */
+      gain_control: { type: "auto" } | null;
     };
     /** The voice: the speech model, one of its voices, and the playback speed. */
     output: { format: AudioFormat; model: string; voice: string; speed: number };

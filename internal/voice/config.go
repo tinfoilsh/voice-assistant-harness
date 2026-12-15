@@ -235,6 +235,13 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 		}
 		c.Audio.Input.TurnDetection = detection
 	}
+	if len(input.GainControl) > 0 {
+		control, err := gainControl(input.GainControl)
+		if err != nil {
+			return c, err
+		}
+		c.Audio.Input.GainControl = control
+	}
 	if u.OutputModalities != nil {
 		modalities := *u.OutputModalities
 		if len(modalities) != 1 || (modalities[0] != ModalityAudio && modalities[0] != ModalityText) {
@@ -284,6 +291,20 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 		c.Tools = append([]Tool{}, *u.Tools...)
 	}
 	return c, nil
+}
+
+// gainControl reads a gain_control setting: null, or the one type there is.
+func gainControl(raw json.RawMessage) (*GainControl, error) {
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return nil, nil
+	}
+	var control GainControl
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&control) != nil || control.Type != GainAuto {
+		return nil, fmt.Errorf("audio.input.gain_control must be null or an object of the type %s", GainAuto)
+	}
+	return &control, nil
 }
 
 // turnDetection reads a turn_detection setting: null, or one of the two
