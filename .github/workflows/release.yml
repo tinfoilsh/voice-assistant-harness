@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/tinfoilsh/voice-assistant-harness
+  IMAGE: ghcr.io/tinfoilsh/voice-harness
 
 jobs:
   image:
