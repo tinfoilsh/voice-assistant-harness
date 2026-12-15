@@ -204,6 +204,9 @@ type Settings struct {
 	// OutputModalities holds ModalityAudio, or ModalityText for replies that
 	// are text with no audio.
 	OutputModalities []string `json:"output_modalities"`
+	// MaxOutputTokens bounds a reply's tokens. A model that thinks has an
+	// allowance for it on top.
+	MaxOutputTokens int `json:"max_output_tokens"`
 
 	// The settings below are not in the Realtime API.
 
@@ -302,6 +305,7 @@ type SettingsUpdate struct {
 	Reasoning        *ReasoningUpdate `json:"reasoning"`
 	Tools            *[]Tool          `json:"tools"`
 	OutputModalities *[]string        `json:"output_modalities"`
+	MaxOutputTokens  *int             `json:"max_output_tokens"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
 	MultipleSpeakers *bool            `json:"multiple_speakers"`
@@ -345,6 +349,7 @@ type ResponseUpdate struct {
 	Reasoning        *ReasoningUpdate     `json:"reasoning"`
 	Tools            *[]Tool              `json:"tools"`
 	OutputModalities *[]string            `json:"output_modalities"`
+	MaxOutputTokens  *int                 `json:"max_output_tokens"`
 	Audio            *ResponseAudioUpdate `json:"audio"`
 }
 

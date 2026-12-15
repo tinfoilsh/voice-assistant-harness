@@ -55,6 +55,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `reasoning.effort` | `none` | How much the model thinks before it answers, passed to the model as given: `gpt-oss-120b` refuses `none`. Empty leaves it to the model |
 | `tools` | none | Functions the model may call: `{type: "function", name, description, parameters}`. The client runs them |
 | `output_modalities` | `["audio"]` | What a reply is made of: `["audio"]` is speech with its transcript, `["text"]` text with no audio |
+| `max_output_tokens` | `1024` | The most tokens a reply may have, from 1 to 4096; a reply that reaches it ends there, `incomplete`. A model that thinks has an allowance for it on top |
 | `audio.input.transcription.model` | `voxtral-mini-4b-realtime` | The recognizer |
 | `audio.input.turn_detection` | `{type: "semantic_vad", eagerness: "auto"}` | How a turn's end is found, see below |
 | `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
@@ -78,7 +79,8 @@ A setting the harness does not have is refused with `invalid_settings`.
 ### Differences from the Realtime API
 
 - The transport is a Noise channel to an attested key, not TLS to a provider, and the credential travels inside it.
-- A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
+- A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities`, `max_output_tokens` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
+- `max_output_tokens` is a number; there is no `inf`.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
 - Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `question`, `max_hold_ms` and `max_pause_ms` in `turn_detection`; `speakers` on a turn; `response.skipped`; `response.output_audio_segment.done`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
 - Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.

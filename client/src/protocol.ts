@@ -55,6 +55,8 @@ export interface Session {
   tools: FunctionTool[];
   /** What a reply is made of: audio with its transcript, or text alone. */
   output_modalities: ["audio"] | ["text"];
+  /** The most tokens a reply may have, from 1 to 4096; a model that thinks has an allowance for it on top. */
+  max_output_tokens: number;
   audio: {
     input: {
       format: AudioFormat;
@@ -94,7 +96,7 @@ type DeepPartial<T> = T extends (infer _)[] ? T : T extends object ? { [K in key
 export type SessionUpdate = DeepPartial<Session>;
 
 /** The settings a `response.create` changes for its reply alone. */
-export type ResponseUpdate = DeepPartial<Pick<Session, "instructions" | "model" | "reasoning" | "tools" | "output_modalities">> & {
+export type ResponseUpdate = DeepPartial<Pick<Session, "instructions" | "model" | "reasoning" | "tools" | "output_modalities" | "max_output_tokens">> & {
   audio?: { output?: Partial<Session["audio"]["output"]> };
 };
 
