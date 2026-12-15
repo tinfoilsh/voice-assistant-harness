@@ -45,9 +45,9 @@ type Session struct {
 	// diarizer is set while the settings ask for speakers.
 	diarizer Diarizer
 	turn     *turn
-	// owners holds the turn of each segment whose transcript is pending,
-	// oldest first: the recognizer answers in order.
-	owners  []*turn
+	// owners holds each segment whose transcript is pending, oldest first:
+	// the recognizer answers in order.
+	owners  []*segment
 	reply   *reply
 	replies int
 	// continued counts the spoken turns at the end of the conversation that
@@ -64,8 +64,9 @@ type Session struct {
 // turn is what a caller says before the assistant answers.
 type turn struct {
 	// item names the turn in the conversation.
-	item     string
-	open     bool // a segment is under way
+	item string
+	// open is the segment under way, if any.
+	open     *segment
 	segments []*segment
 	texts    []string
 	partial  string
@@ -80,11 +81,28 @@ type turn struct {
 
 // segment is a stretch of speech whose transcript is pending.
 type segment struct {
+	turn *turn
 	done chan struct{}
 	text string
 	err  error
 	// voices receives who spoke in the stretch; nil without a diarizer.
 	voices <-chan Voices
+	// samples counts the audio in the stretch, and ended is set once all of
+	// it is in.
+	samples int
+	ended   bool
+	// arrivals notes, as the recognizer sends the stretch's words, how much
+	// of its audio the recognizer had been given by then.
+	arrivals []arrival
+}
+
+// arrival is how far the words of a segment had come, in bytes of its
+// partial transcript, when samples of its audio had been sent. late is set
+// for words that came after all of it had.
+type arrival struct {
+	bytes   int
+	samples int
+	late    bool
 }
 
 // NewSession starts a conversation. emit receives every event for the client
@@ -262,10 +280,11 @@ func (s *Session) audio(pcm []byte) {
 	if s.turn == nil {
 		s.turn = &turn{item: s.newItemID()}
 	}
-	if !s.turn.open {
-		s.turn.open = true
-		s.owners = append(s.owners, s.turn)
+	if s.turn.open == nil {
+		s.turn.open = &segment{turn: s.turn, done: make(chan struct{})}
+		s.owners = append(s.owners, s.turn.open)
 	}
+	s.turn.open.samples += len(pcm) / 2
 	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
 	recognizer.Append(pcm)
@@ -279,12 +298,12 @@ func (s *Session) audio(pcm []byte) {
 func (s *Session) endSegment(keep bool) {
 	s.mu.Lock()
 	t := s.turn
-	if t == nil || !t.open {
+	if t == nil || t.open == nil {
 		s.mu.Unlock()
 		return
 	}
-	t.open = false
-	pending := &segment{done: make(chan struct{})}
+	pending := t.open
+	t.open, pending.ended = nil, true
 	if keep {
 		t.segments = append(t.segments, pending)
 	} else if len(t.segments) == 0 {
@@ -305,7 +324,7 @@ func (s *Session) endSegment(keep bool) {
 		}
 		s.mu.Lock()
 		if len(s.owners) > 0 {
-			owner := s.owners[0]
+			owner := s.owners[0].turn
 			s.owners = s.owners[1:]
 			owner.partial = ""
 			if keep && pending.err == nil && pending.text != "" {
@@ -551,8 +570,10 @@ func (s *Session) partial(delta string) {
 		s.mu.Unlock()
 		return
 	}
-	t := s.owners[0]
+	heard := s.owners[0]
+	t := heard.turn
 	t.partial += delta
+	heard.arrivals = append(heard.arrivals, arrival{bytes: len(t.partial), samples: heard.samples, late: heard.ended})
 	said := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
 	words := len(strings.Fields(said))
 	over := t.over

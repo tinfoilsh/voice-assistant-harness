@@ -30,7 +30,7 @@ const (
 	// audio that a step labels.
 	windowSamples = voice.InputSampleRate * 25 / 1000
 	// frameSamples is the audio one row of an activity event covers.
-	frameSamples = voice.InputSampleRate / 100
+	frameSamples = int(voice.VoiceFrame * voice.InputSampleRate / time.Second)
 	// speakingFrom is the probability, in percent, from which a speaker
 	// counts as speaking in a frame.
 	speakingFrom = 50
@@ -87,7 +87,9 @@ type stretchCommand struct {
 type stretch struct {
 	from, to int
 	seconds  []float64
-	result   chan voice.Voices
+	// frames is who was heard most likely in each frame labelled so far.
+	frames []int8
+	result chan voice.Voices
 }
 
 type diarizationEvent struct {
@@ -328,7 +330,7 @@ func (d *diarizer) answered() []*stretch {
 
 func answer(stretches []*stretch) {
 	for _, heard := range stretches {
-		heard.result <- voice.Voices{Seconds: heard.seconds}
+		heard.result <- voice.Voices{Seconds: heard.seconds, Frames: heard.frames}
 	}
 }
 
@@ -353,16 +355,22 @@ func (d *diarizer) label(rows [][]int) {
 	answer(answered)
 }
 
-// hear adds one frame to the time each speaker spoke in the stretch.
+// hear adds one frame to the time each speaker spoke in the stretch, and
+// notes who was heard in it most likely.
 func (s *stretch) hear(row []int) {
 	if len(s.seconds) < len(row) {
 		s.seconds = append(s.seconds, make([]float64, len(row)-len(s.seconds))...)
 	}
+	likeliest, heard := speakingFrom-1, int8(voice.NoSpeaker)
 	for speaker, probability := range row {
 		if probability >= speakingFrom {
 			s.seconds[speaker] += float64(frameSamples) / voice.InputSampleRate
 		}
+		if probability > likeliest {
+			likeliest, heard = probability, int8(speaker)
+		}
 	}
+	s.frames = append(s.frames, heard)
 }
 
 // fail ends every stretch that was sent or queued on a connection that is

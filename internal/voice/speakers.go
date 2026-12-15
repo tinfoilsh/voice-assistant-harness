@@ -9,6 +9,11 @@ import (
 )
 
 const (
+	// VoiceFrame is the audio one entry of Voices.Frames covers, and
+	// NoSpeaker its value when nobody is heard.
+	VoiceFrame = 10 * time.Millisecond
+	NoSpeaker  = -1
+
 	// speakerWait is how long a turn whose words are known waits for its
 	// speakers.
 	speakerWait = 400 * time.Millisecond
