@@ -105,6 +105,19 @@ export interface Content {
   transcript?: string;
 }
 
+/**
+ * A part of a spoken turn that one speaker said: where two people alternate
+ * it may be a single word. `speaker` is missing when the speaker is not
+ * known. `start` and `end` are where it is in the audio the client has sent,
+ * in seconds; the recognizer gives no times, so they are estimates.
+ */
+export interface Segment {
+  speaker?: number;
+  text: string;
+  start: number;
+  end: number;
+}
+
 /** One entry of a conversation, as it was heard. */
 export type Item =
   | {
@@ -116,6 +129,8 @@ export type Item =
       content: Content[];
       /** Who spoke in a spoken turn, the one who spoke most first. Not in the Realtime API. */
       speakers?: number[];
+      /** A spoken turn as the parts that one speaker said each, when its speakers were told apart. Not in the Realtime API. */
+      segments?: Segment[];
     }
   | { id?: string; type: "function_call"; status?: string; call_id: string; name: string; arguments: string }
   | { id?: string; type: "function_call_output"; status?: string; call_id: string; output: string };
@@ -204,6 +219,8 @@ export type ServerEvent =
   /** A turn ended. */
   | { type: "input_audio_buffer.committed"; item_id: string }
   | { type: "conversation.item.input_audio_transcription.delta"; item_id: string; delta: string }
+  /** A part of a turn that one speaker said, before the turn's `completed`; `speaker` is a number here, counted like `speakers`. */
+  | ({ type: "conversation.item.input_audio_transcription.segment"; item_id: string; id: string } & Segment)
   /** The words of a turn; an empty transcript means nothing was said. `speakers` is not in the Realtime API. */
   | { type: "conversation.item.input_audio_transcription.completed"; item_id: string; transcript?: string; speakers?: number[] }
   | { type: "conversation.item.input_audio_transcription.failed"; item_id: string; error: ErrorDetail }

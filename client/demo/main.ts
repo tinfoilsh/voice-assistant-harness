@@ -1,4 +1,4 @@
-import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type EchoReadings, type Item, type Judgment, type Response, type ServerEvent, type Session, type SessionUpdate, type Tool, type TurnDetection } from "tinfoil-voice";
+import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type EchoReadings, type Item, type Judgment, type Response, type Segment, type ServerEvent, type Session, type SessionUpdate, type Tool, type TurnDetection } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
@@ -88,6 +88,8 @@ let lastSpeechEnd = 0;
 /** The bubble of each spoken turn, by its item, and the words heard of it so far. */
 const turnBubbles = new Map<string, HTMLElement>();
 const partials = new Map<string, string>();
+/** The parts of a turn by speaker, until the turn's words are complete. */
+const turnParts = new Map<string, Segment[]>();
 /** The turns each speaker took part in, by the speaker's number. */
 const speakerTurns = new Map<number, number>();
 /** The diarizer is being connected: its next connection numbers the speakers anew. */
@@ -310,8 +312,13 @@ function onEvent(event: ServerEvent) {
       turnBubbles.get(event.item_id)!.textContent = words || "…";
       break;
     }
+    case "conversation.item.input_audio_transcription.segment":
+      turnParts.set(event.item_id, [...(turnParts.get(event.item_id) ?? []), event]);
+      break;
     case "conversation.item.input_audio_transcription.completed": {
       partials.delete(event.item_id);
+      const parts = turnParts.get(event.item_id);
+      turnParts.delete(event.item_id);
       if (!event.transcript) {
         // Nothing was said: the turn is no part of the conversation.
         turnBubbles.get(event.item_id)?.remove();
@@ -323,8 +330,18 @@ function onEvent(event: ServerEvent) {
       turnBubbles.set(event.item_id, el);
       el.className = "msg user";
       el.textContent = event.transcript;
-      if (event.speakers?.length) {
+      if (parts) {
+        // Who said which words: a line for each part of the turn.
+        el.replaceChildren(...parts.map((part) => {
+          const line = document.createElement("div");
+          line.textContent = part.text;
+          if (part.speaker) line.prepend(speakerChip(part.speaker, `Speaker ${part.speaker}`));
+          return line;
+        }));
+      } else if (event.speakers?.length) {
         el.prepend(speakerChip(event.speakers[0]!, speakerNames(event.speakers)));
+      }
+      if (event.speakers?.length) {
         for (const speaker of event.speakers) speakerTurns.set(speaker, (speakerTurns.get(speaker) ?? 0) + 1);
         showSpeakers();
       }
