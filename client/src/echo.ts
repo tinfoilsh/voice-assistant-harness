@@ -109,7 +109,10 @@ const EC_RING = 0.7;
 // can explain a talker. At least EC_NEAR_BANDS bands must count: when the assistant's pitch
 // moves, a filter that has not yet heard that pitch leaves echo in the few bands around it,
 // while a talker's voice is in many. Fewer bands will do when the microphone holds
-// EC_NEAR_SURELY times the echo estimated in them: that much is not the echo's.
+// EC_NEAR_SURELY times the echo estimated in them, and EC_NEAR_PLAYED times the echo that what
+// the far end played in them of late could make: that much is not the echo's, even at a pitch
+// the filter has not heard. What it could make is what the filter makes of the bands around,
+// EC_NEAR_AROUND on each side, at their loudest, by a factor learned at EC_COULD_RATE a block.
 // The bands under EC_NEAR_LOW, 125 Hz, do not count: a voice played by a loudspeaker has too
 // little there to learn the echo by, and a talker's words are not there.
 const EC_SPREAD = 0.25;
@@ -118,6 +121,9 @@ const EC_NEAR_HEARD = 2;
 const EC_NEAR_LOW = 4;
 const EC_NEAR_BANDS = 10;
 const EC_NEAR_SURELY = 8;
+const EC_NEAR_PLAYED = 3;
+const EC_NEAR_AROUND = 2;
+const EC_COULD_RATE = 0.02;
 const EC_NEAR = 1;
 const EC_NEAR_AFTER = 2;
 const EC_NEAR_BLOCKS = 16;
@@ -156,6 +162,7 @@ class EchoCanceller {
     this.farIm = new Float32Array(taps);
     this.farPower = new Float32Array(taps);
     this.norm = new Float32Array(EC_BINS);
+    this.farMost = new Float32Array(EC_BINS);
     this.usual = new Float32Array(EC_BINS).fill(EC_USUAL_START);
     this.usualSum = new Float64Array(EC_BINS + 1);
     this.regular = new Float32Array(EC_BINS);
@@ -185,6 +192,12 @@ class EchoCanceller {
     this.echoIm = new Float32Array(EC_BINS);
     this.echoPower = new Float32Array(EC_BINS);
     this.ring = new Float32Array(EC_BINS);
+    // What the filter in use passes of each band, whatever the timing; the echo that could make,
+    // and how that has compared with the echo estimated.
+    this.passes = new Float32Array(EC_BINS);
+    this.could = new Float32Array(EC_BINS);
+    this.couldLevel = 0;
+    this.echoLevel = 0;
     this.power = new Float32Array(EC_BINS);
     this.learnPower = new Float32Array(EC_BINS);
     this.smooth = new Float32Array(EC_BINS);
@@ -278,6 +291,14 @@ class EchoCanceller {
     this.transform(re, im, true);
   }
 
+  // What the filter in use passes of each band: the power of its partitions there.
+  measure() {
+    this.passes.fill(0);
+    for (let p = 0; p < EC_PARTITIONS; p++) {
+      for (let k = 0, f = p * EC_BINS; k < EC_BINS; k++) this.passes[k] += this.useRe[f + k] * this.useRe[f + k] + this.useIm[f + k] * this.useIm[f + k];
+    }
+  }
+
   // What the filter makes of the far end: its estimate of the echo in the block.
   estimate(filterRe, filterIm, echo) {
     const re = this.re, im = this.im;
@@ -350,8 +371,12 @@ class EchoCanceller {
       this.farRe[newest + k] = re[k]; this.farIm[newest + k] = im[k]; this.farPower[newest + k] = re[k] * re[k] + im[k] * im[k];
     }
     this.norm.fill(0);
+    this.farMost.fill(0);
     for (let p = 0; p < EC_PARTITIONS; p++) {
-      for (let k = 0, x = p * EC_BINS; k < EC_BINS; k++) this.norm[k] += this.farPower[x + k];
+      for (let k = 0, x = p * EC_BINS; k < EC_BINS; k++) {
+        this.norm[k] += this.farPower[x + k];
+        if (this.farPower[x + k] > this.farMost[k]) this.farMost[k] = this.farPower[x + k];
+      }
     }
     if (farEnergy > EC_FAR_FLOOR * EC_BLOCK) this.tail = EC_TAIL_BLOCKS;
     else if (this.tail > 0) this.tail--;
@@ -381,6 +406,7 @@ class EchoCanceller {
         this.spareLeak = this.leak;
         this.spared = true;
         this.useRe.set(this.learnRe); this.useIm.set(this.learnIm);
+        this.measure();
         // What the filter now in use leaves of its echo estimate.
         this.leak = Math.min(1, Math.max(EC_LEAK_LEAST, this.sumLearn / (this.sumEcho + 1e-20)));
         this.sumUse = this.sumLearn;
@@ -408,6 +434,7 @@ class EchoCanceller {
           this.leak = 1; this.learned = false; this.warm = 0; this.heardShare = 0; this.echoless = false; this.learnedAfter = -1; this.played = 0;
         }
         this.learnRe.set(this.useRe); this.learnIm.set(this.useIm);
+        this.measure();
         this.spared = false;
         this.sumUse = 0; this.sumLearn = 0; this.sumEcho = 0; this.sumMic = 0; this.since = 0;
         this.lostFor = 0; this.learnedFor = 0;
@@ -435,6 +462,20 @@ class EchoCanceller {
     this.lastEcho.set(this.echoUse);
     this.lastErr.set(this.errUse);
 
+    let couldTotal = 0;
+    for (let k = 0; k < EC_BINS; k++) {
+      let most = 0;
+      for (let j = Math.max(0, k - EC_NEAR_AROUND); j <= Math.min(EC_BINS - 1, k + EC_NEAR_AROUND); j++) {
+        if (this.passes[j] * this.farMost[j] > most) most = this.passes[j] * this.farMost[j];
+      }
+      this.could[k] = most;
+      couldTotal += most;
+    }
+    if (playing) {
+      this.echoLevel += EC_COULD_RATE * (echoTotal - this.echoLevel);
+      this.couldLevel += EC_COULD_RATE * (couldTotal - this.couldLevel);
+    }
+    const scale = this.echoLevel / (this.couldLevel + 1e-20);
     const spread = EC_SPREAD * ringTotal / EC_BINS;
     let errTotal = 0, noiseTotal = 0, expectedTotal = 0, above = 0, bands = 0, surely = 0;
     for (let k = 0; k < EC_BINS; k++) {
@@ -454,7 +495,7 @@ class EchoCanceller {
       if (unexplained > EC_NEAR_OVER * expected && heard > EC_NEAR_HEARD * this.ring[k]) {
         above += unexplained - EC_NEAR_OVER * expected;
         bands++;
-        if (heard > EC_NEAR_SURELY * this.ring[k]) surely += unexplained - EC_NEAR_OVER * expected;
+        if (heard > EC_NEAR_SURELY * this.ring[k] && heard > EC_NEAR_PLAYED * scale * this.could[k]) surely += unexplained - EC_NEAR_OVER * expected;
       }
     }
     this.blocks++;
