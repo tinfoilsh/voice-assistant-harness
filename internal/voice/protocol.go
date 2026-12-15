@@ -90,6 +90,15 @@ const (
 	ModalityText  = "text"
 )
 
+// What a session may ask to be told on top of a reply: what the decision
+// model found about the turn it answers, and what was heard of it and how
+// long its steps took. They are for someone who studies a conversation, and
+// change more freely than the rest.
+const (
+	IncludeJudgment = "response.judgment"
+	IncludeMetrics  = "response.metrics"
+)
+
 // When the assistant answers a spoken turn.
 const (
 	RespondAlways        = "always"
@@ -212,6 +221,10 @@ type Settings struct {
 	// MaxOutputTokens bounds a reply's tokens. A model that thinks has an
 	// allowance for it on top.
 	MaxOutputTokens int `json:"max_output_tokens"`
+	// Include names what the session is told on top: IncludeJudgment,
+	// IncludeMetrics. The Realtime API has the setting, with values of its
+	// own.
+	Include []string `json:"include"`
 
 	// The settings below are not in the Realtime API.
 
@@ -324,6 +337,7 @@ type SettingsUpdate struct {
 	Tools            *[]Tool          `json:"tools"`
 	OutputModalities *[]string        `json:"output_modalities"`
 	MaxOutputTokens  *int             `json:"max_output_tokens"`
+	Include          *[]string        `json:"include"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
 	Respond          *string          `json:"respond"`
@@ -479,7 +493,8 @@ type ServerEvent struct {
 	Service string `json:"service,omitempty"`
 	State   string `json:"state,omitempty"`
 	Message string `json:"message,omitempty"`
-	// response.skipped: why, and what the decision model found.
+	// response.skipped: why, and what the decision model found when the
+	// session's settings include that.
 	Reason   string    `json:"reason,omitempty"`
 	Judgment *Judgment `json:"judgment,omitempty"`
 }
@@ -501,8 +516,9 @@ type Response struct {
 	// Output holds the reply's items as the caller heard them.
 	Output           []Item   `json:"output"`
 	OutputModalities []string `json:"output_modalities"`
-	// The fields below are not in the Realtime API. Judgment is what the
-	// decision model found about the turn the reply answers.
+	// The fields below are not in the Realtime API, and come only when the
+	// session's settings include them. Judgment is what the decision model
+	// found about the turn the reply answers.
 	Judgment *Judgment `json:"judgment,omitempty"`
 	Metrics  *Metrics  `json:"metrics,omitempty"`
 }

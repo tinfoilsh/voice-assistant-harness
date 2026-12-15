@@ -234,7 +234,22 @@ func newClient(t *testing.T, up *stubUpstream, settings string) *client {
 		default:
 		}
 	})
-	if err := c.session.Start([]byte(settings)); err != nil {
+	// The tests read what the decision model found and a reply's metrics,
+	// unless they say what their session includes.
+	fields := map[string]json.RawMessage{}
+	if settings != "" {
+		if err := json.Unmarshal([]byte(settings), &fields); err != nil {
+			t.Fatalf("settings %s: %v", settings, err)
+		}
+	}
+	if _, set := fields["include"]; !set {
+		fields["include"] = json.RawMessage(`["` + IncludeJudgment + `","` + IncludeMetrics + `"]`)
+	}
+	initial, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("settings %s: %v", settings, err)
+	}
+	if err := c.session.Start(initial); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(c.session.Close)
@@ -421,6 +436,36 @@ func TestSessionOpensWithItsSettings(t *testing.T) {
 		settings.Audio.Output.Format != (Format{FormatPCM, OutputSampleRate}) || settings.Audio.Output.Voice != defaultVoices[DefaultSpeechModel] ||
 		!slices.Equal(settings.OutputModalities, []string{ModalityAudio}) {
 		t.Fatalf("settings %+v", settings)
+	}
+}
+
+func TestJudgmentAndMetricsComeOnlyToASessionThatIncludesThem(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "Hello."}, {text: "Hello again."}, {text: "And again."}}}
+	c := newClient(t, up, `{"include":[]}`)
+	c.say(up, "Hello there.")
+	done := c.playAll(1)
+	if created := c.next(ServerResponseCreated, 1).Response; created.Judgment != nil || done.Judgment != nil || done.Metrics != nil {
+		t.Fatalf("a session that includes nothing was told %+v and %+v", created.Judgment, done)
+	}
+
+	c.update(`{"include":["response.logprobs"]}`)
+	if refused := c.next(ServerError, 1).Error; refused.Code != CodeInvalidSettings || !strings.Contains(refused.Message, IncludeMetrics) {
+		t.Fatalf("refusal %+v", refused)
+	}
+	c.update(`{"include":["` + IncludeMetrics + `"]}`)
+	if included := c.next(ServerSessionUpdated, 1).Session.Include; !slices.Equal(included, []string{IncludeMetrics}) {
+		t.Fatalf("the session includes %v", included)
+	}
+	c.say(up, "Hello again.")
+	done = c.playAll(2)
+	if created := c.next(ServerResponseCreated, 2).Response; created.Judgment != nil || done.Judgment != nil || done.Metrics == nil || done.Metrics.TextHeard != "Hello again." {
+		t.Fatalf("a session that includes the metrics was told %+v and %+v", created.Judgment, done)
+	}
+
+	c.update(`{"include":["` + IncludeJudgment + `"]}`)
+	c.say(up, "And again.")
+	if created := c.next(ServerResponseCreated, 3).Response; created.Judgment == nil || created.Judgment.Complete == nil {
+		t.Fatalf("a session that includes the judgment was told %+v", created)
 	}
 }
 

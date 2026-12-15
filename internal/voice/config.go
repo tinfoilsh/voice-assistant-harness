@@ -92,6 +92,7 @@ func DefaultSettings() Settings {
 		Tools:            []Tool{},
 		OutputModalities: []string{ModalityAudio},
 		MaxOutputTokens:  DefaultMaxOutputTokens,
+		Include:          []string{},
 		Audio: Audio{
 			Input: AudioInput{
 				Format:        Format{Type: FormatPCM, Rate: InputSampleRate},
@@ -256,6 +257,17 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 			return c, fmt.Errorf(`output_modalities must be ["%s"] or ["%s"]`, ModalityAudio, ModalityText)
 		}
 		c.OutputModalities = slices.Clone(modalities)
+	}
+	if u.Include != nil {
+		include := slices.Clone(*u.Include)
+		slices.Sort(include)
+		include = slices.Compact(include)
+		for _, name := range include {
+			if name != IncludeJudgment && name != IncludeMetrics {
+				return c, fmt.Errorf("include takes %s", among([]string{IncludeJudgment, IncludeMetrics}))
+			}
+		}
+		c.Include = include
 	}
 	if u.MaxOutputTokens != nil {
 		if *u.MaxOutputTokens < 1 || *u.MaxOutputTokens > maxOutputTokens {

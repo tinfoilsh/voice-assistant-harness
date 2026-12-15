@@ -316,7 +316,7 @@ func (c *call) turn() []voice.Item {
 	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStarted, ResponseID: started})
 	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStopped, ResponseID: started})
 	heard = append(heard, *c.await(voice.ServerItemDone).Item)
-	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || done.Metrics.TextHeard != replyWords {
+	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || len(done.Output) != 1 || done.Output[0].Content[0].Transcript != replyWords {
 		c.t.Fatalf("reply ended as %+v", done)
 	}
 	return heard

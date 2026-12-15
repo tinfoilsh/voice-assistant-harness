@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -23,8 +24,10 @@ const (
 type Session struct {
 	up   Upstream
 	emit func(ServerEvent)
-	ctx  context.Context
-	stop context.CancelFunc
+	// shows holds what the settings include, for emit to read.
+	shows atomic.Uint32
+	ctx   context.Context
+	stop  context.CancelFunc
 	// flow is held while a reply starts, is interrupted or is finished, so
 	// those happen one at a time.
 	flow  chan struct{}
@@ -114,7 +117,49 @@ type arrival struct {
 // and must not block.
 func NewSession(ctx context.Context, up Upstream, emit func(ServerEvent)) *Session {
 	ctx, stop := context.WithCancel(ctx)
-	return &Session{up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), settings: DefaultSettings()}
+	s := &Session{up: up, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), settings: DefaultSettings()}
+	s.emit = func(event ServerEvent) { emit(s.shown(event)) }
+	return s
+}
+
+// What a session's settings include, as bits of Session.shows.
+const (
+	showJudgment = 1 << iota
+	showMetrics
+)
+
+// show notes what the settings include. Session.mu is held, or the session
+// has not started.
+func (s *Session) show(settings Settings) {
+	var shows uint32
+	if slices.Contains(settings.Include, IncludeJudgment) {
+		shows |= showJudgment
+	}
+	if slices.Contains(settings.Include, IncludeMetrics) {
+		shows |= showMetrics
+	}
+	s.shows.Store(shows)
+}
+
+// shown is an event as the client is to see it: without what the decision
+// model found and without a reply's metrics, unless the settings include
+// them.
+func (s *Session) shown(event ServerEvent) ServerEvent {
+	shows := s.shows.Load()
+	if shows&showJudgment == 0 {
+		event.Judgment = nil
+	}
+	if reply := event.Response; reply != nil && (shows&showJudgment == 0 && reply.Judgment != nil || shows&showMetrics == 0 && reply.Metrics != nil) {
+		bare := *reply
+		if shows&showJudgment == 0 {
+			bare.Judgment = nil
+		}
+		if shows&showMetrics == 0 {
+			bare.Metrics = nil
+		}
+		event.Response = &bare
+	}
+	return event
 }
 
 // Start applies the settings the session opens with, as a session.update
@@ -129,6 +174,7 @@ func (s *Session) Start(initial []byte) error {
 		return err
 	}
 	s.settings = settings
+	s.show(settings)
 	s.listen(settings.Audio.Input.TurnDetection)
 	s.emit(ServerEvent{Type: ServerSessionCreated, ProtocolRevision: ProtocolRevision, Session: &settings})
 	// The services are started once the session is announced: each reports
@@ -266,6 +312,7 @@ func (s *Session) update(event ClientEvent) {
 		s.ear.level = leveler{}
 	}
 	s.settings = settings
+	s.show(settings)
 	var previous Transcriber
 	if reconnect {
 		previous = s.recognizer
