@@ -32,6 +32,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `input_audio_buffer.speech_started`, `.speech_stopped` | Someone is talking; `audio_start_ms` and `audio_end_ms` are places in the audio the client sent |
 | `input_audio_buffer.committed` | A turn ended |
 | `conversation.item.input_audio_transcription.delta`, `.completed`, `.failed` | The words of a turn as they are recognized, then all of them with the turn's `speakers`; an empty transcript means nothing was said |
+| `conversation.item.input_audio_transcription.segment` | With `multiple_speakers`, a part of a turn that one speaker said (`text`, `speaker`, and its `start` and `end` in the audio the client sent, in seconds), before the turn's `completed` |
 | `conversation.item.done`, `conversation.item.deleted` | An item joined or left the conversation |
 | `response.created` | A reply is on its way |
 | `response.output_audio_transcript.delta`, `response.output_audio.delta`, `response.output_audio.done` | The reply's words and audio |
@@ -60,7 +61,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `audio.input.turn_detection` | `{type: "semantic_vad", eagerness: "auto"}` | How a turn's end is found, see below |
 | `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
 | `assistant_name` | `Kevin` | What people call the assistant |
-| `multiple_speakers` | `false` | Tell the people who speak apart by voice: each turn names its speakers as numbers, in the order they were first heard, and the model reads "Speaker 1", "Speaker 2" |
+| `multiple_speakers` | `false` | Tell the people who speak apart by voice: each turn names its speakers as numbers, in the order they were first heard, and says who said which of its words; the model reads a line for each, "Speaker 1: …", "Speaker 2: …" |
 | `respond` | `always` | Which spoken turns are answered: `always`, `when_addressed` (only turns meant for the assistant, for several people in a room), or `on_request` (only on `response.create`) |
 | `interruptions` | `any_speech` | What stops a reply that is being played: `any_sound` is any sound the detector takes for a voice, `any_speech` any recognized word, `intentional` only words meant for the assistant, and `off` nothing, the microphone being ignored until the reply ends (for speakers without echo cancellation) |
 
@@ -74,7 +75,7 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 **Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `any_sound` it stops after 280 ms of what the detector takes for a voice, a cough or a noise included. Otherwise the words decide, and they come from the recognizer about a second behind the voice: the harness asks the client to play the reply lower (`output_audio_buffer.duck`) until then. With `any_speech` the first recognized word stops the reply, and a sound without words brings it back (`output_audio_buffer.restore`). With `intentional` the decision model reads the words as they come: a word of agreement or a remark to someone else brings the reply back and is kept in the conversation (`response.skipped` with `not_an_interruption`). Speech that gets no word within 3 s stops the reply.
 
-**Speakers.** With `multiple_speakers` the session's audio also goes to the router's diarization service, with the caller's credential like every other request.
+**Speakers.** With `multiple_speakers` the session's audio also goes to the router's diarization service, with the caller's credential like every other request. A turn's words are told apart one by one, so that two people who speak without a pause between them are not one speaker: each run of words by one speaker comes as a `segment` event, and the turn's item keeps them as `segments`. The recognizer gives no times. A word is placed by when the recognizer sent it, and takes the speaker the diarizer heard there; a sentence in which one speaker has most of the words goes to that speaker whole. A segment's `start` and `end` are therefore estimates, and a word at a change of speaker can go to the wrong side of it.
 
 ### Differences from the Realtime API
 
@@ -82,7 +83,8 @@ A setting the harness does not have is refused with `invalid_settings`.
 - A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities`, `max_output_tokens` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
 - `max_output_tokens` is a number; there is no `inf`.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
-- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `question`, `max_hold_ms` and `max_pause_ms` in `turn_detection`; `speakers` on a turn; `response.skipped`; `response.output_audio_segment.done`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
+- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `question`, `max_hold_ms` and `max_pause_ms` in `turn_detection`; `speakers` and `segments` on a turn; `response.skipped`; `response.output_audio_segment.done`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
+- The `speaker` of a transcription segment is a number, as in `speakers`, where the Realtime API has a label; a segment has no `content_index`.
 - Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
 - Items have one content part. `conversation.item.create` takes user and assistant messages and function calls with their outputs, and adds them at the end.
 

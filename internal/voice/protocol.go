@@ -49,6 +49,7 @@ const (
 	ServerSpeechStopped       = "input_audio_buffer.speech_stopped"
 	ServerAudioCommitted      = "input_audio_buffer.committed"
 	ServerTranscriptDelta     = "conversation.item.input_audio_transcription.delta"
+	ServerTranscriptSegment   = "conversation.item.input_audio_transcription.segment"
 	ServerTranscriptCompleted = "conversation.item.input_audio_transcription.completed"
 	ServerTranscriptFailed    = "conversation.item.input_audio_transcription.failed"
 	// An item is done once it is part of the conversation, as it was heard.
@@ -373,6 +374,21 @@ type Item struct {
 	// Speakers is who spoke in a spoken turn, the one who spoke most first.
 	// The Realtime API has no such field.
 	Speakers []int `json:"speakers,omitempty"`
+	// Segments is a spoken turn as the parts that one speaker said each,
+	// when its speakers were told apart word by word. The Realtime API has
+	// no such field.
+	Segments []Segment `json:"segments,omitempty"`
+}
+
+// Segment is a part of a spoken turn that one speaker said: where two people
+// alternate it may be a single word. Speaker is 0 when the speaker is not
+// known. Start and End are where it is in the audio the client has sent, in
+// seconds; the recognizer gives no times, so they are estimates.
+type Segment struct {
+	Speaker int     `json:"speaker,omitempty"`
+	Text    string  `json:"text"`
+	Start   float64 `json:"start"`
+	End     float64 `json:"end"`
 }
 
 // Content is the words of a message: Text when they were typed or written,
@@ -421,6 +437,13 @@ type ServerEvent struct {
 	Text string `json:"text,omitempty"`
 	// Speakers comes with a completed transcription.
 	Speakers []int `json:"speakers,omitempty"`
+	// conversation.item.input_audio_transcription.segment: a part of a
+	// spoken turn that one speaker said, with Text. ID names it, and Start
+	// and End are where it is in the audio the client has sent, in seconds.
+	ID      string   `json:"id,omitempty"`
+	Speaker int      `json:"speaker,omitempty"`
+	Start   *float64 `json:"start,omitempty"`
+	End     *float64 `json:"end,omitempty"`
 	// Where speech started and stopped in the audio the client has sent, or
 	// where a segment starts and ends in its reply's audio.
 	AudioStartMS *int `json:"audio_start_ms,omitempty"`

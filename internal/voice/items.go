@@ -63,7 +63,7 @@ func chatMessages(items []Item, label, lines bool) []Message {
 				continue
 			}
 			if label {
-				words = speakerLabel(item.Speakers) + words
+				words = spokenLines(item)
 			}
 			if last := len(messages) - 1; last >= 0 && messages[last].Role == RoleUser {
 				joined := strings.TrimSpace(*messages[last].Content + separator + words)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,9 +46,9 @@ type Session struct {
 	// diarizer is set while the settings ask for speakers.
 	diarizer Diarizer
 	turn     *turn
-	// owners holds the turn of each segment whose transcript is pending,
-	// oldest first: the recognizer answers in order.
-	owners  []*turn
+	// owners holds each segment whose transcript is pending, oldest first:
+	// the recognizer answers in order.
+	owners  []*segment
 	reply   *reply
 	replies int
 	// continued counts the spoken turns at the end of the conversation that
@@ -64,8 +65,9 @@ type Session struct {
 // turn is what a caller says before the assistant answers.
 type turn struct {
 	// item names the turn in the conversation.
-	item     string
-	open     bool // a segment is under way
+	item string
+	// open is the segment under way, if any.
+	open     *segment
 	segments []*segment
 	texts    []string
 	partial  string
@@ -80,11 +82,32 @@ type turn struct {
 
 // segment is a stretch of speech whose transcript is pending.
 type segment struct {
+	turn *turn
 	done chan struct{}
 	text string
 	err  error
 	// voices receives who spoke in the stretch; nil without a diarizer.
 	voices <-chan Voices
+	// from is where the stretch starts in the audio the client sent, in
+	// samples. samples counts the audio in the stretch, and ended is set
+	// once all of it is in.
+	from    int
+	samples int
+	ended   bool
+	// spoke is who spoke in the stretch, once the diarizer has said.
+	spoke *Voices
+	// arrivals notes, as the recognizer sends the stretch's words, how much
+	// of its audio the recognizer had been given by then.
+	arrivals []arrival
+}
+
+// arrival is how far the words of a segment had come, in bytes of its
+// partial transcript without the space around it, when samples of its audio
+// had been sent. late is set for words that came after all of it had.
+type arrival struct {
+	bytes   int
+	samples int
+	late    bool
 }
 
 // NewSession starts a conversation. emit receives every event for the client
@@ -262,10 +285,11 @@ func (s *Session) audio(pcm []byte) {
 	if s.turn == nil {
 		s.turn = &turn{item: s.newItemID()}
 	}
-	if !s.turn.open {
-		s.turn.open = true
-		s.owners = append(s.owners, s.turn)
+	if s.turn.open == nil {
+		s.turn.open = &segment{turn: s.turn, done: make(chan struct{}), from: s.ear.from}
+		s.owners = append(s.owners, s.turn.open)
 	}
+	s.turn.open.samples += len(pcm) / 2
 	recognizer, diarizer := s.recognizer, s.diarizer
 	s.mu.Unlock()
 	recognizer.Append(pcm)
@@ -279,12 +303,12 @@ func (s *Session) audio(pcm []byte) {
 func (s *Session) endSegment(keep bool) {
 	s.mu.Lock()
 	t := s.turn
-	if t == nil || !t.open {
+	if t == nil || t.open == nil {
 		s.mu.Unlock()
 		return
 	}
-	t.open = false
-	pending := &segment{done: make(chan struct{})}
+	pending := t.open
+	t.open, pending.ended = nil, true
 	if keep {
 		t.segments = append(t.segments, pending)
 	} else if len(t.segments) == 0 {
@@ -305,7 +329,7 @@ func (s *Session) endSegment(keep bool) {
 		}
 		s.mu.Lock()
 		if len(s.owners) > 0 {
-			owner := s.owners[0]
+			owner := s.owners[0].turn
 			s.owners = s.owners[1:]
 			owner.partial = ""
 			if keep && pending.err == nil && pending.text != "" {
@@ -397,8 +421,14 @@ func (s *Session) finishTurn(t *turn) {
 		return
 	}
 	speakers := s.speakers(t)
+	segments := spokenSegments(t)
+	for index, part := range segments {
+		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1),
+			Text: part.Text, Speaker: part.Speaker, Start: &part.Start, End: &part.End})
+	}
 	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text, Speakers: speakers})
 	item := spokenItem(t.item, RoleUser, text, speakers)
+	item.Segments = segments
 	s.mu.Lock()
 	respond := s.settings.Respond
 	s.mu.Unlock()
@@ -459,6 +489,7 @@ func (s *Session) speakers(t *turn) []int {
 		case voices := <-pending.voices:
 			if voices.Err == nil {
 				stretches = append(stretches, voices)
+				pending.spoke = &voices
 			}
 		case <-timeout.C:
 			return heardSpeakers(stretches)
@@ -512,7 +543,7 @@ func (s *Session) createItem(event ClientEvent) {
 		return
 	}
 	added := *item
-	added.ID, added.Speakers = s.newItemID(), slices.Clone(item.Speakers)
+	added.ID, added.Speakers, added.Segments = s.newItemID(), slices.Clone(item.Speakers), slices.Clone(item.Segments)
 	// A reply that was cut off stays one in a conversation that is restored.
 	if added.Status != ItemIncomplete {
 		added.Status = ItemCompleted
@@ -551,8 +582,10 @@ func (s *Session) partial(delta string) {
 		s.mu.Unlock()
 		return
 	}
-	t := s.owners[0]
+	heard := s.owners[0]
+	t := heard.turn
 	t.partial += delta
+	heard.arrivals = append(heard.arrivals, arrival{bytes: len(strings.TrimSpace(t.partial)), samples: heard.samples, late: heard.ended})
 	said := strings.TrimSpace(strings.Join(append(slices.Clone(t.texts), strings.TrimSpace(t.partial)), " "))
 	words := len(strings.Fields(said))
 	over := t.over

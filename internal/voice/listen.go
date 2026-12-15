@@ -40,6 +40,11 @@ type ear struct {
 	position  int
 	segmentAt int
 	spoken    int
+	// taken counts the samples the client sent with turn detection off, and
+	// from is where the segment that begins next starts in all the client
+	// sent, in samples.
+	taken int
+	from  int
 	// sending: the segment under way goes to the recognizer.
 	sending bool
 	// last is when the latest window was heard, and idle fires when no audio
@@ -76,11 +81,13 @@ func (s *Session) append(event ClientEvent) {
 	s.mu.Lock()
 	detection := s.settings.Audio.Input.TurnDetection
 	s.mu.Unlock()
+	hear := &s.ear
 	if detection == nil {
+		hear.from = hear.position*windowBytes/2 + hear.taken
+		hear.taken += len(pcm) / 2
 		s.audio(pcm)
 		return
 	}
-	hear := &s.ear
 	for len(pcm) > 0 {
 		taken := copy(hear.rest[hear.fill:], pcm)
 		hear.fill += taken
@@ -157,6 +164,7 @@ func (s *Session) heard(probability float32, window []byte) {
 	if slices.Contains(events, segmentStart) {
 		hear.sending = true
 		hear.segmentAt = hear.position - 1 - len(hear.padding)
+		hear.from = max(0, hear.segmentAt)*windowBytes/2 + hear.taken
 		for _, earlier := range hear.padding {
 			s.audio(earlier)
 		}

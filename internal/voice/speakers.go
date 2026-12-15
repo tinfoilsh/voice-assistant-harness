@@ -2,6 +2,7 @@ package voice
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,11 @@ import (
 )
 
 const (
+	// VoiceFrame is the audio one entry of Voices.Frames covers, and
+	// NoSpeaker its value when nobody is heard.
+	VoiceFrame = 10 * time.Millisecond
+	NoSpeaker  = -1
+
 	// speakerWait is how long a turn whose words are known waits for its
 	// speakers.
 	speakerWait = 400 * time.Millisecond
@@ -16,6 +22,24 @@ const (
 	// minSpeakerShare of the time of the one who spoke most.
 	minSpeakerSeconds = 0.3
 	minSpeakerShare   = 0.25
+
+	// The recognizer gives no times. It sends the first piece of a word
+	// wordStartLag after the word began, and the last wordEndLag after it
+	// ended, in the audio it had been given by then: a word is placed that
+	// much earlier.
+	wordStartLag = 1000 * time.Millisecond
+	wordEndLag   = 770 * time.Millisecond
+	// A word's speaker is looked for in its audio, and in at least
+	// minWordSpan up to its end. voiceReach is how far from there someone may
+	// be heard to count as its speaker when nobody is heard in it.
+	minWordSpan = 200 * time.Millisecond
+	voiceReach  = time.Second
+	// A change of speaker is likelier between sentences than inside one: a
+	// sentence of at most longestSentence words goes whole to a speaker who
+	// has sentenceShare of them.
+	sentenceShare   = 0.7
+	longestSentence = 40
+	sentenceEnds    = ".?!"
 
 	speakerInstructions = "The people near you are told apart by their voices. A line of a user message starts with who " +
 		"said it, such as \"Speaker 1:\", numbered in the order they first spoke. A number can be wrong, and a line " +
@@ -63,4 +87,192 @@ func speakerLabel(speakers []int) string {
 	}
 	last := len(numbers) - 1
 	return "Speakers " + strings.Join(numbers[:last], ", ") + " and " + numbers[last] + ": "
+}
+
+// spokenWord is a word of a segment, where it is in the segment's audio in
+// samples, and who said it, counted from 1: 0 when that is not known.
+type spokenWord struct {
+	text       string
+	start, end int
+	speaker    int
+}
+
+// samplesIn is how many samples of the client's audio a duration holds.
+func samplesIn(duration time.Duration) int {
+	return int(duration * InputSampleRate / time.Second)
+}
+
+// words returns a segment's words with where each is in its audio, from when
+// the recognizer sent its first piece and its last. The words that came once
+// the segment had ended are spread over the speech that was left of it.
+func (g *segment) words() []spokenWord {
+	fields := strings.Fields(g.text)
+	words := make([]spokenWord, len(fields))
+	at, began, came, placed, start, end := 0, 0, 0, 0, 0, 0
+	for index, field := range fields {
+		words[index].text = field
+		begins := at + strings.Index(g.text[at:], field)
+		at = begins + len(field)
+		if placed < index {
+			continue
+		}
+		for began < len(g.arrivals) && g.arrivals[began].bytes <= begins {
+			began++
+		}
+		for came < len(g.arrivals) && g.arrivals[came].bytes < at {
+			came++
+		}
+		if came < len(g.arrivals) && !g.arrivals[came].late {
+			end = min(g.samples, max(end, g.arrivals[came].samples-samplesIn(wordEndLag)))
+			start = min(end, max(start, g.arrivals[began].samples-samplesIn(wordStartLag)))
+			words[index].start, words[index].end, placed = start, end, index+1
+		}
+	}
+	// A segment ends with the silence that closed it.
+	rest := max(end, g.samples-samplesIn(segmentSilence)) - end
+	for index := placed; index < len(words); index++ {
+		words[index].start = end
+		if index > placed {
+			words[index].start = words[index-1].end
+		}
+		words[index].end = end + rest*(index-placed+1)/(len(words)-placed)
+	}
+	return words
+}
+
+// attribute names who said each word of a segment: the speaker heard most in
+// the word's audio, else the one heard nearest to it within voiceReach, else
+// the one heard most in the segment.
+func attribute(words []spokenWord, voices Voices) {
+	frame := samplesIn(VoiceFrame)
+	most := 0
+	for speaker, spoken := range voices.Seconds {
+		if spoken > 0 && (most == 0 || spoken > voices.Seconds[most-1]) {
+			most = speaker + 1
+		}
+	}
+	for index := range words {
+		begins := min(words[index].start, words[index].end-samplesIn(minWordSpan))
+		from, to := max(0, begins/frame), min(len(voices.Frames), words[index].end/frame)
+		words[index].speaker = most
+		if heard := heardIn(voices.Frames, from, to); heard != 0 {
+			words[index].speaker = heard
+		}
+	}
+}
+
+// bySentence gives each sentence of a segment's words to the speaker who has
+// most of it, when that is at least sentenceShare of a sentence that is not
+// longer than longestSentence. A sentence ends with a word that ends in one
+// of sentenceEnds, and with the segment.
+func bySentence(words []spokenWord) {
+	begins := 0
+	for index, word := range words {
+		if index < len(words)-1 && !strings.ContainsAny(word.text[len(word.text)-1:], sentenceEnds) {
+			continue
+		}
+		sentence := words[begins : index+1]
+		begins = index + 1
+		if len(sentence) > longestSentence {
+			continue
+		}
+		counts := map[int]int{}
+		most := 0
+		for _, said := range sentence {
+			counts[said.speaker]++
+			if said.speaker != 0 && counts[said.speaker] > counts[most] {
+				most = said.speaker
+			}
+		}
+		if most == 0 || float64(counts[most]) < sentenceShare*float64(len(sentence)) {
+			continue
+		}
+		for at := range sentence {
+			sentence[at].speaker = most
+		}
+	}
+}
+
+// heardIn returns who is heard in most of the frames from one to another,
+// counted from 1, else who is heard nearest to them within voiceReach, else 0.
+func heardIn(frames []int8, from, to int) int {
+	var counts []int
+	best := NoSpeaker
+	for at := from; at < to; at++ {
+		speaker := int(frames[at])
+		if speaker == NoSpeaker {
+			continue
+		}
+		if speaker >= len(counts) {
+			counts = append(counts, make([]int, speaker+1-len(counts))...)
+		}
+		counts[speaker]++
+		if best == NoSpeaker || counts[speaker] > counts[best] {
+			best = speaker
+		}
+	}
+	if best != NoSpeaker {
+		return best + 1
+	}
+	for reach := 1; reach <= int(voiceReach/VoiceFrame); reach++ {
+		for _, at := range [2]int{from - reach, to - 1 + reach} {
+			if at >= 0 && at < len(frames) && frames[at] != NoSpeaker {
+				return int(frames[at]) + 1
+			}
+		}
+	}
+	return 0
+}
+
+// spokenSegments returns a turn's words as the parts that one speaker said
+// each, in order, or nil when the diarizer told nothing about any of them.
+func spokenSegments(t *turn) []Segment {
+	var parts []Segment
+	told := false
+	for _, heard := range t.segments {
+		if heard.err != nil || heard.text == "" {
+			continue
+		}
+		words := heard.words()
+		if heard.spoke != nil && len(heard.spoke.Frames) > 0 {
+			attribute(words, *heard.spoke)
+			bySentence(words)
+			told = true
+		}
+		for _, word := range words {
+			start, end := seconds(heard.from+word.start), seconds(heard.from+word.end)
+			if last := len(parts) - 1; last >= 0 && parts[last].Speaker == word.speaker {
+				parts[last].Text += wordSeparator + word.text
+				parts[last].End = end
+				continue
+			}
+			parts = append(parts, Segment{Speaker: word.speaker, Text: word.text, Start: start, End: end})
+		}
+	}
+	if !told {
+		return nil
+	}
+	return parts
+}
+
+// seconds is where a sample of the client's audio is, to the millisecond.
+func seconds(sample int) float64 {
+	return math.Round(float64(sample)*1000/InputSampleRate) / 1000
+}
+
+// spokenLines is a spoken turn as the language model reads it when speakers
+// are told apart: a line for each part that one speaker said, or one line
+// for all its speakers when the turn has no such parts.
+func spokenLines(item Item) string {
+	if len(item.Segments) == 0 {
+		return speakerLabel(item.Speakers) + item.text()
+	}
+	lines := make([]string, len(item.Segments))
+	for index, part := range item.Segments {
+		lines[index] = part.Text
+		if part.Speaker != 0 {
+			lines[index] = speakerLabel([]int{part.Speaker}) + part.Text
+		}
+	}
+	return strings.Join(lines, lineSeparator)
 }

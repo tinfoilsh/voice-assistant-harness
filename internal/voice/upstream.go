@@ -37,10 +37,15 @@ type Diarizer interface {
 	Close()
 }
 
-// Voices is how long each speaker spoke in a stretch: Seconds[0] is the
-// first speaker the diarizer heard in the conversation.
+// Voices is who spoke in a stretch. Seconds is how long each speaker spoke in
+// it: Seconds[0] is the first speaker the diarizer heard in the conversation.
+// Frames names, for each VoiceFrame of the stretch from its start, the
+// speaker heard in it most likely, counted from 0, or NoSpeaker. It may stop
+// short of the stretch's end: a diarizer labels the last of a stretch only
+// once more audio follows.
 type Voices struct {
 	Seconds []float64
+	Frames  []int8
 	Err     error
 }
 
