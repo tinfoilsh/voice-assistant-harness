@@ -1,4 +1,4 @@
-# Voice Assistant Harness
+# Voice Harness
 
 The voice harness is an enclave that runs a spoken conversation for any front end. A client streams its microphone and plays what comes back. The harness finds the caller's turns in the audio, transcribes them, decides whether and when to answer, asks the language model, has the reply spoken sentence by sentence, stops it when the caller interrupts, and keeps the conversation as the caller actually heard it. It reaches the model services through Tinfoil's attested inference router with the caller's own credential.
 

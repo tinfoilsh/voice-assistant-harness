@@ -1,6 +1,6 @@
 # Tinfoil Voice
 
-Tinfoil Voice is the browser client for the [voice assistant harness](..). It gives a web page a spoken conversation with a model: it captures the microphone and streams it to the harness, plays the reply as it arrives, and reports what was played. The harness finds the turns, answers them and stops a reply the caller talks over. What the caller says and hears is plaintext only in the page and in enclaves.
+Tinfoil Voice is the browser client for the [voice harness](..). It gives a web page a spoken conversation with a model: it captures the microphone and streams it to the harness, plays the reply as it arrives, and reports what was played. The harness finds the turns, answers them and stops a reply the caller talks over. What the caller says and hears is plaintext only in the page and in enclaves.
 
 ```ts
 import { EnclaveHTTPClient } from "tinfoil";
