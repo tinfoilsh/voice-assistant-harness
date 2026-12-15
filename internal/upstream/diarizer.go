@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +39,9 @@ const (
 	// the audio it needs before it labels.
 	maxStep    = 10 * time.Second
 	maxLatency = 30 * time.Second
+	// maxVoices bounds the speakers a row of an activity event may tell
+	// apart, well under what a frame's int8 can name.
+	maxVoices = 32
 
 	eventReady    = "ready"
 	eventActivity = "activity"
@@ -230,6 +234,9 @@ func (d *diarizer) connect(ctx context.Context, ready func()) string {
 			d.mu.Unlock()
 			ready()
 		case eventActivity:
+			if slices.ContainsFunc(event.Probabilities, func(row []int) bool { return len(row) > maxVoices }) {
+				return "the diarizer told more speakers apart than it may"
+			}
 			d.label(event.Probabilities)
 		case eventError:
 			d.state(StateReady, fmt.Sprintf("the diarizer failed: %.*s", errorDetailBytes, event.Error))
@@ -335,7 +342,8 @@ func answer(stretches []*stretch) {
 }
 
 // label takes the service's answer for the next frames, one row of
-// probabilities per frame, and answers the stretches it completes.
+// probabilities per frame, and answers the stretches it completes. A frame
+// beyond the audio that was sent belongs to no stretch.
 func (d *diarizer) label(rows [][]int) {
 	d.mu.Lock()
 	for _, row := range rows {
@@ -346,7 +354,7 @@ func (d *diarizer) label(rows [][]int) {
 				ended.hear(row)
 			}
 		}
-		if d.open != nil && sample >= d.open.from {
+		if d.open != nil && sample >= d.open.from && sample < d.sent {
 			d.open.hear(row)
 		}
 	}
