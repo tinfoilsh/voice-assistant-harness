@@ -123,7 +123,7 @@ func talking(t *testing.T, up *stubUpstream, settings string) (*client, string) 
 	up.mu.Unlock()
 	response := c.next(ServerResponseCreated, 1).Response.ID
 	c.wait(ServerAudioDone, 1, response)
-	c.send(ClientOutputStarted, ClientEvent{ResponseID: response})
+	c.send(ClientPlaybackStarted, ClientEvent{ResponseID: response})
 	return c, response
 }
 
@@ -135,15 +135,15 @@ func TestWithAnySoundSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
 		// enough, an echo is often that long.
 		c.stream(clip(t, 0, 544))
 		synctest.Wait()
-		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputClear) != 0 {
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerPlaybackClear) != 0 {
 			t.Fatalf("after 224 ms of speech: %v", c.types())
 		}
 		c.stream(clip(t, 544, firstSpeechEnd))
-		if clear := c.next(ServerOutputClear, 1); clear.ResponseID != response {
+		if clear := c.next(ServerPlaybackClear, 1); clear.ResponseID != response {
 			t.Fatalf("clear %+v", clear)
 		}
 		played := 100
-		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		c.send(ClientPlaybackCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
 		done := c.wait(ServerResponseDone, 1, response).Response
 		if done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected || done.Metrics.PlayedMS != played || done.Metrics.TextHeard != "Once upon a time..." {
 			t.Fatalf("reply %+v with %+v", done, done.Metrics)
@@ -153,7 +153,7 @@ func TestWithAnySoundSpeechStopsAReplyThatIsBeingPlayed(t *testing.T) {
 		if got := c.history(); !slices.Equal(got, want) {
 			t.Fatalf("history %q", got)
 		}
-		if c.count(ServerOutputDuck) != 0 {
+		if c.count(ServerPlaybackDuck) != 0 {
 			t.Fatalf("the reply was played lower first: %v", c.types())
 		}
 	})
@@ -167,21 +167,21 @@ func TestAWordStopsAReplyThatIsBeingPlayed(t *testing.T) {
 		// nothing, and more lowers the reply until a word comes.
 		c.stream(clip(t, 0, 544))
 		synctest.Wait()
-		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputDuck) != 0 {
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerPlaybackDuck) != 0 {
 			t.Fatalf("after 224 ms of speech: %v", c.types())
 		}
 		c.stream(clip(t, 544, 1200))
-		if duck := c.next(ServerOutputDuck, 1); duck.ResponseID != response {
+		if duck := c.next(ServerPlaybackDuck, 1); duck.ResponseID != response {
 			t.Fatalf("duck %+v", duck)
 		}
 		synctest.Wait()
-		if c.count(ServerOutputClear) != 0 {
+		if c.count(ServerPlaybackClear) != 0 {
 			t.Fatalf("speech stopped the reply before any word: %v", c.types())
 		}
 		up.transcriber.partial(" I")
-		c.wait(ServerOutputClear, 1, response)
+		c.wait(ServerPlaybackClear, 1, response)
 		played := 100
-		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		c.send(ClientPlaybackCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
 		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected {
 			t.Fatalf("reply %+v", done)
 		}
@@ -190,7 +190,7 @@ func TestAWordStopsAReplyThatIsBeingPlayed(t *testing.T) {
 		asked := slices.ContainsFunc(up.judged(), func(request DecisionRequest) bool {
 			return request.Questions[0].Name == questionInterruption
 		})
-		if c.count(ServerOutputRestore) != 0 || asked {
+		if c.count(ServerPlaybackRestore) != 0 || asked {
 			t.Fatalf("the reply was restored, or its words judged (%v): %v", asked, c.types())
 		}
 	})
@@ -201,15 +201,15 @@ func TestASoundWithoutWordsOnlyLowersTheReply(t *testing.T) {
 		up := &stubUpstream{transcripts: []string{""}}
 		c, response := talking(t, up, "")
 		c.stream(clip(t, 0, firstSpeechEnd))
-		c.next(ServerOutputDuck, 1)
+		c.next(ServerPlaybackDuck, 1)
 		time.Sleep(2 * time.Second)
-		if restore := c.next(ServerOutputRestore, 1); restore.ResponseID != response {
+		if restore := c.next(ServerPlaybackRestore, 1); restore.ResponseID != response {
 			t.Fatalf("restore %+v", restore)
 		}
-		if c.count(ServerOutputClear) != 0 || c.count(ServerResponseCreated) != 1 {
+		if c.count(ServerPlaybackClear) != 0 || c.count(ServerResponseCreated) != 1 {
 			t.Fatalf("a sound without words stopped the reply, or was answered: %v", c.types())
 		}
-		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		c.send(ClientPlaybackStopped, ClientEvent{ResponseID: response})
 		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCompleted {
 			t.Fatalf("reply %+v", done)
 		}
@@ -223,10 +223,10 @@ func TestWithInterruptionsOffTheMicrophoneIsIgnoredDuringAReply(t *testing.T) {
 		heard := up.transcriber.appended
 		c.stream(clip(t, 0, firstSpeechEnd))
 		time.Sleep(time.Second)
-		if c.count(ServerSpeechStarted)+c.count(ServerOutputClear) != 0 || up.transcriber.appended != heard {
+		if c.count(ServerSpeechStarted)+c.count(ServerPlaybackClear) != 0 || up.transcriber.appended != heard {
 			t.Fatalf("speech during the reply was heard: %v", c.types())
 		}
-		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		c.send(ClientPlaybackStopped, ClientEvent{ResponseID: response})
 		c.wait(ServerResponseDone, 1, response)
 
 		// Speech that starts as the reply ends is heard, without any of the
@@ -263,7 +263,7 @@ func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
 		c, response := talking(t, up, onlyMeant)
 		c.stream(clip(t, 0, 1200))
 		synctest.Wait()
-		if c.count(ServerSpeechStarted) != 1 || c.count(ServerOutputClear) != 0 || len(up.judged()) != 1 {
+		if c.count(ServerSpeechStarted) != 1 || c.count(ServerPlaybackClear) != 0 || len(up.judged()) != 1 {
 			t.Fatalf("before any word: %v, %d verdicts", c.types(), len(up.judged()))
 		}
 		// The words are judged as they come.
@@ -284,13 +284,13 @@ func TestWordsThatAreNotMeantToInterruptLeaveTheReplyPlaying(t *testing.T) {
 		if skipped.Reason != SkippedNotInterruption || *skipped.Judgment.Interruption != testNo || skipped.ItemID != c.next(ServerSpeechStarted, 1).ItemID {
 			t.Fatalf("skipped %+v with %+v", skipped, skipped.Judgment)
 		}
-		if c.count(ServerOutputClear) != 0 || c.count(ServerResponseCreated) != 1 {
+		if c.count(ServerPlaybackClear) != 0 || c.count(ServerResponseCreated) != 1 {
 			t.Fatalf("the reply was stopped, or the words answered: %v", c.types())
 		}
-		if c.count(ServerOutputDuck) != 1 || c.next(ServerOutputRestore, 1).ResponseID != response {
+		if c.count(ServerPlaybackDuck) != 1 || c.next(ServerPlaybackRestore, 1).ResponseID != response {
 			t.Fatalf("the reply was not lowered and restored once: %v", c.types())
 		}
-		c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+		c.send(ClientPlaybackStopped, ClientEvent{ResponseID: response})
 		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCompleted {
 			t.Fatalf("reply %+v", done)
 		}
@@ -309,13 +309,13 @@ func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
 		c.stream(clip(t, 0, 1200))
 		up.transcriber.partial(" well")
 		synctest.Wait()
-		if c.count(ServerOutputClear) != 0 {
+		if c.count(ServerPlaybackClear) != 0 {
 			t.Fatalf("a word that was not meant to stop the reply did: %v", c.types())
 		}
 		up.transcriber.partial(" stop")
-		c.wait(ServerOutputClear, 1, response)
+		c.wait(ServerPlaybackClear, 1, response)
 		played := 50
-		c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
+		c.send(ClientPlaybackCleared, ClientEvent{ResponseID: response, AudioEndMS: &played})
 		if done := c.wait(ServerResponseDone, 1, response).Response; done.Status != StatusCancelled || done.StatusDetails.Reason != ReasonTurnDetected {
 			t.Fatalf("reply %+v", done)
 		}
@@ -324,7 +324,7 @@ func TestWordsMeantToInterruptStopTheReply(t *testing.T) {
 		if c.count(ServerResponseSkipped) != 0 {
 			t.Fatalf("the interruption was not answered: %v", c.types())
 		}
-		if c.count(ServerOutputDuck) != 1 || c.count(ServerOutputRestore) != 0 {
+		if c.count(ServerPlaybackDuck) != 1 || c.count(ServerPlaybackRestore) != 0 {
 			t.Fatalf("the reply was not lowered once and then stopped: %v", c.types())
 		}
 	})
@@ -340,11 +340,11 @@ func TestSpeechWithoutAVerdictOnItsWordsStopsTheReply(t *testing.T) {
 		c.stream(talk)
 		c.stream(talk)
 		synctest.Wait()
-		if c.count(ServerOutputClear) != 0 {
+		if c.count(ServerPlaybackClear) != 0 {
 			t.Fatalf("after 2.8 s of speech: %v", c.types())
 		}
 		c.stream(talk)
-		c.wait(ServerOutputClear, 1, response)
+		c.wait(ServerPlaybackClear, 1, response)
 	})
 }
 

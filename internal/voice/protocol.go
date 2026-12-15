@@ -20,6 +20,10 @@ const (
 )
 
 // Events a client sends.
+// ProtocolRevision counts the changes to what clients and the harness say to
+// each other: it is raised with each of them.
+const ProtocolRevision = 1
+
 const (
 	ClientSessionUpdate = "session.update"
 	// Audio of the microphone, all of it: the session finds the speech.
@@ -36,9 +40,9 @@ const (
 	ClientResponseCancel = "response.cancel"
 	// The client's player reports where a reply's audio is: its first sample
 	// was played, all of it was, or it was stopped where the session asked.
-	ClientOutputStarted = "output_audio_buffer.started"
-	ClientOutputStopped = "output_audio_buffer.stopped"
-	ClientOutputCleared = "output_audio_buffer.cleared"
+	ClientPlaybackStarted = "playback.started"
+	ClientPlaybackStopped = "playback.stopped"
+	ClientPlaybackCleared = "playback.cleared"
 )
 
 // Events a session sends.
@@ -70,20 +74,29 @@ const (
 	// skipped; clear asks the client's player to stop; duck asks it to play
 	// a reply lower while the words said over it are awaited, and restore to
 	// bring it back; a service's status is the state of its connection; a
-	// segment is a sentence of a reply and where its audio is in the reply's
+	// sentence of a reply comes with where its audio is in the reply's
 	// audio, so that a client can show the words as they are spoken.
-	ServerResponseSkipped  = "response.skipped"
-	ServerAudioSegmentDone = "response.output_audio_segment.done"
-	ServerOutputClear      = "output_audio_buffer.clear"
-	ServerOutputDuck       = "output_audio_buffer.duck"
-	ServerOutputRestore    = "output_audio_buffer.restore"
-	ServerServiceStatus    = "service.status"
+	ServerResponseSkipped = "response.skipped"
+	ServerSentenceDone    = "response.output_audio_sentence.done"
+	ServerPlaybackClear   = "playback.clear"
+	ServerPlaybackDuck    = "playback.duck"
+	ServerPlaybackRestore = "playback.restore"
+	ServerServiceStatus   = "service.status"
 )
 
 // What a reply is made of: audio with its transcript, or text alone.
 const (
 	ModalityAudio = "audio"
 	ModalityText  = "text"
+)
+
+// What a session may ask to be told on top of a reply: what the decision
+// model found about the turn it answers, and what was heard of it and how
+// long its steps took. They are for someone who studies a conversation, and
+// change more freely than the rest.
+const (
+	IncludeJudgment = "response.judgment"
+	IncludeMetrics  = "response.metrics"
 )
 
 // When the assistant answers a spoken turn.
@@ -208,15 +221,15 @@ type Settings struct {
 	// MaxOutputTokens bounds a reply's tokens. A model that thinks has an
 	// allowance for it on top.
 	MaxOutputTokens int `json:"max_output_tokens"`
+	// Include names what the session is told on top: IncludeJudgment,
+	// IncludeMetrics. The Realtime API has the setting, with values of its
+	// own.
+	Include []string `json:"include"`
 
 	// The settings below are not in the Realtime API.
 
 	// AssistantName is what people call the assistant.
 	AssistantName string `json:"assistant_name"`
-	// MultipleSpeakers tells the people who speak apart by their voices:
-	// each spoken turn names its speakers, numbered in the order they were
-	// first heard.
-	MultipleSpeakers bool `json:"multiple_speakers"`
 	// Respond is when a spoken turn is answered: always, only when it is
 	// meant for the assistant, or only on a response.create.
 	Respond string `json:"respond"`
@@ -254,6 +267,15 @@ type AudioInput struct {
 	// GainControl, when set, raises the audio of a quiet microphone before
 	// anything else hears it. Not in the Realtime API.
 	GainControl *GainControl `json:"gain_control"`
+	// Diarization, when set, tells the people who speak apart by their
+	// voices: a spoken turn comes in the parts that one speaker said each.
+	// Not in the Realtime API.
+	Diarization *Diarization `json:"diarization"`
+}
+
+// Diarization names the model that tells speakers apart.
+type Diarization struct {
+	Model string `json:"model"`
 }
 
 // GainControl is how quiet audio is raised: its Type is GainAuto.
@@ -315,9 +337,9 @@ type SettingsUpdate struct {
 	Tools            *[]Tool          `json:"tools"`
 	OutputModalities *[]string        `json:"output_modalities"`
 	MaxOutputTokens  *int             `json:"max_output_tokens"`
+	Include          *[]string        `json:"include"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
-	MultipleSpeakers *bool            `json:"multiple_speakers"`
 	Respond          *string          `json:"respond"`
 	Interruptions    *string          `json:"interruptions"`
 }
@@ -339,6 +361,8 @@ type AudioInputUpdate struct {
 	TurnDetection json.RawMessage `json:"turn_detection"`
 	// GainControl replaces the whole setting; null switches it off.
 	GainControl json.RawMessage `json:"gain_control"`
+	// Diarization replaces the whole setting; null switches it off.
+	Diarization json.RawMessage `json:"diarization"`
 }
 
 type TranscriptionUpdate struct {
@@ -381,21 +405,17 @@ type Item struct {
 	Name      string  `json:"name,omitempty"`
 	Arguments string  `json:"arguments,omitempty"`
 	Output    *string `json:"output,omitempty"`
-	// Speakers is who spoke in a spoken turn, the one who spoke most first.
-	// The Realtime API has no such field.
-	Speakers []int `json:"speakers,omitempty"`
-	// Segments is a spoken turn as the parts that one speaker said each,
-	// when its speakers were told apart word by word. The Realtime API has
-	// no such field.
-	Segments []Segment `json:"segments,omitempty"`
 }
 
 // Segment is a part of a spoken turn that one speaker said: where two people
-// alternate it may be a single word. Speaker is 0 when the speaker is not
-// known. Start and End are where it is in the audio the client has sent, in
-// seconds; the recognizer gives no times, so they are estimates.
+// alternate it may be a single word. Speaker is the speaker's label, which
+// the language model reads before the words: "Speaker 1" for the first voice
+// the diarizer heard, a name when a client that knows it supplies the item,
+// and empty when the speaker is not known. Start and End are where the part
+// is in the audio the client has sent, in seconds; the recognizer gives no
+// times, so they are estimates.
 type Segment struct {
-	Speaker int     `json:"speaker,omitempty"`
+	Speaker string  `json:"speaker,omitempty"`
 	Text    string  `json:"text"`
 	Start   float64 `json:"start"`
 	End     float64 `json:"end"`
@@ -407,6 +427,9 @@ type Content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
+	// Segments is a spoken turn's transcript as the parts that one speaker
+	// said each, when its speakers were told apart. Not in the Realtime API.
+	Segments []Segment `json:"segments,omitempty"`
 }
 
 // ClientEvent is one message from a client.
@@ -424,36 +447,39 @@ type ClientEvent struct {
 	ItemID string `json:"item_id,omitempty"`
 	// response.create: the settings of this reply alone, as a ResponseUpdate.
 	Response json.RawMessage `json:"response,omitempty"`
-	// The output_audio_buffer events name a reply and, once its audio is
-	// played or stopped, how much of it the caller heard.
+	// The playback events name a reply and, once its audio is played or
+	// stopped, how much of it the caller heard.
 	ResponseID string `json:"response_id,omitempty"`
 	AudioEndMS *int   `json:"audio_end_ms,omitempty"`
 }
 
 // ServerEvent is one message to a client. Each type sets the fields it needs.
 type ServerEvent struct {
-	Type       string    `json:"type"`
-	Session    *Settings `json:"session,omitempty"`
-	ItemID     string    `json:"item_id,omitempty"`
-	Item       *Item     `json:"item,omitempty"`
-	ResponseID string    `json:"response_id,omitempty"`
-	Response   *Response `json:"response,omitempty"`
+	Type string `json:"type"`
+	// session.created: ProtocolRevision, so that a client knows what the
+	// harness it reached can do.
+	ProtocolRevision int       `json:"protocol_revision,omitempty"`
+	Session          *Settings `json:"session,omitempty"`
+	ItemID           string    `json:"item_id,omitempty"`
+	Item             *Item     `json:"item,omitempty"`
+	ResponseID       string    `json:"response_id,omitempty"`
+	Response         *Response `json:"response,omitempty"`
 	// Delta is new words, or OutputSampleRate PCM in base64.
 	Delta      string `json:"delta,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
 	// response.output_text.done: all the words of a text reply's item.
-	// response.output_audio_segment.done: the words of the segment, as they
-	// are in the item's transcript.
+	// response.output_audio_sentence.done: the words of the sentence, as
+	// they are in the item's transcript.
 	Text string `json:"text,omitempty"`
-	// Speakers comes with a completed transcription.
-	Speakers []int `json:"speakers,omitempty"`
 	// conversation.item.input_audio_transcription.segment: a part of a
-	// spoken turn that one speaker said, with Text. ID names it, and Start
+	// spoken turn that one speaker said, with Text. ID names it,
+	// ContentIndex is the content part of the item it belongs to, and Start
 	// and End are where it is in the audio the client has sent, in seconds.
-	ID      string   `json:"id,omitempty"`
-	Speaker int      `json:"speaker,omitempty"`
-	Start   *float64 `json:"start,omitempty"`
-	End     *float64 `json:"end,omitempty"`
+	ID           string   `json:"id,omitempty"`
+	ContentIndex *int     `json:"content_index,omitempty"`
+	Speaker      string   `json:"speaker,omitempty"`
+	Start        *float64 `json:"start,omitempty"`
+	End          *float64 `json:"end,omitempty"`
 	// Where speech started and stopped in the audio the client has sent, or
 	// where a segment starts and ends in its reply's audio.
 	AudioStartMS *int `json:"audio_start_ms,omitempty"`
@@ -467,7 +493,8 @@ type ServerEvent struct {
 	Service string `json:"service,omitempty"`
 	State   string `json:"state,omitempty"`
 	Message string `json:"message,omitempty"`
-	// response.skipped: why, and what the decision model found.
+	// response.skipped: why, and what the decision model found when the
+	// session's settings include that.
 	Reason   string    `json:"reason,omitempty"`
 	Judgment *Judgment `json:"judgment,omitempty"`
 }
@@ -489,8 +516,9 @@ type Response struct {
 	// Output holds the reply's items as the caller heard them.
 	Output           []Item   `json:"output"`
 	OutputModalities []string `json:"output_modalities"`
-	// The fields below are not in the Realtime API. Judgment is what the
-	// decision model found about the turn the reply answers.
+	// The fields below are not in the Realtime API, and come only when the
+	// session's settings include them. Judgment is what the decision model
+	// found about the turn the reply answers.
 	Judgment *Judgment `json:"judgment,omitempty"`
 	Metrics  *Metrics  `json:"metrics,omitempty"`
 }

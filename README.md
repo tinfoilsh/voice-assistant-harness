@@ -10,7 +10,7 @@ A client opens the WebSocket at `/v1/voice/realtime` with the subprotocol `tinfo
 
 The events are named and shaped after [OpenAI's Realtime API](https://platform.openai.com/docs/api-reference/realtime) where the two do the same thing, so that a client written for one reads naturally for the other. It is not that API: [the differences](#differences-from-the-realtime-api) are listed below, and [internal/voice/protocol.go](internal/voice/protocol.go) defines every event and setting.
 
-The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. It also ends after 30 minutes without speech, a reply, or an event from the client other than audio, and after 12 hours; the last event then is an `error` with the code `session_ended`. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
+The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`, which also carries `protocol_revision`, a number raised with each change to what the two say to each other, so that a client knows what the harness it reached can do. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. It also ends after 30 minutes without speech, a reply, or an event from the client other than audio, and after 12 hours; the last event then is an `error` with the code `session_ended`. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
 
 Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client sends all of its microphone's audio, speech or not, as it is captured:
 
@@ -24,26 +24,26 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `conversation.item.delete` | Removes an item from the conversation |
 | `response.create` | Asks for a reply to the conversation so far; its `response` may name settings for that reply alone |
 | `response.cancel` | Stops the reply under way |
-| `output_audio_buffer.started`, `.stopped`, `.cleared` | The client's player began a reply, played all of it, or stopped it where the harness asked (`audio_end_ms`: how much of it was played) |
+| `playback.started`, `.stopped`, `.cleared` | The client's player began a reply, played all of it, or stopped it where the harness asked (`audio_end_ms`: how much of it was played) |
 
 | Server event | |
 |---|---|
 | `session.created`, `session.updated` | The session's settings |
 | `input_audio_buffer.speech_started`, `.speech_stopped` | Someone is talking; `audio_start_ms` and `audio_end_ms` are places in the audio the client sent |
 | `input_audio_buffer.committed` | A turn ended |
-| `conversation.item.input_audio_transcription.delta`, `.completed`, `.failed` | The words of a turn as they are recognized, then all of them with the turn's `speakers`; an empty transcript means nothing was said |
-| `conversation.item.input_audio_transcription.segment` | With `multiple_speakers`, a part of a turn that one speaker said (`text`, `speaker`, and its `start` and `end` in the audio the client sent, in seconds), before the turn's `completed` |
+| `conversation.item.input_audio_transcription.delta`, `.completed`, `.failed` | The words of a turn as they are recognized, then all of them; an empty transcript means nothing was said |
+| `conversation.item.input_audio_transcription.segment` | With `audio.input.diarization`, a part of a turn that one speaker said (`text`, `speaker`, and its `start` and `end` in the audio the client sent, in seconds), before the turn's `completed` |
 | `conversation.item.done`, `conversation.item.deleted` | An item joined or left the conversation |
 | `response.created` | A reply is on its way |
 | `response.output_audio_transcript.delta`, `response.output_audio.delta`, `response.output_audio.done` | The reply's words and audio |
-| `response.output_audio_segment.done` | A sentence of the reply (`text`) and where its audio is in the reply's audio (`audio_start_ms`, `audio_end_ms`), for a client that shows the words as they are spoken |
+| `response.output_audio_sentence.done` | A sentence of the reply (`text`) and where its audio is in the reply's audio (`audio_start_ms`, `audio_end_ms`), for a client that shows the words as they are spoken |
 | `response.output_text.delta`, `.done` | The words of a reply that is text only, then all of them |
 | `response.reasoning_text.delta` | The model's thinking, which is not spoken or kept |
 | `response.function_call_arguments.done` | The model calls one of the client's functions; the client answers with a `function_call_output` item and the reply goes on |
 | `response.done` | The reply ended; its `output` holds the items as the caller heard them |
 | `response.skipped` | A turn gets no reply, and why |
-| `output_audio_buffer.clear` | Stop playing the reply now and answer `output_audio_buffer.cleared` |
-| `output_audio_buffer.duck`, `.restore` | Play the reply lower while the words said over it are awaited, then at its own volume again |
+| `playback.clear` | Stop playing the reply now and answer `playback.cleared` |
+| `playback.duck`, `.restore` | Play the reply lower while the words said over it are awaited, then at its own volume again |
 | `service.status` | The recognizer or the diarizer is connecting, ready or failing |
 | `error` | An event was refused or a service failed; the code `session_ended` comes last |
 
@@ -57,12 +57,13 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `tools` | none | Functions the model may call: `{type: "function", name, description, parameters}`. The client runs them |
 | `output_modalities` | `["audio"]` | What a reply is made of: `["audio"]` is speech with its transcript, `["text"]` text with no audio |
 | `max_output_tokens` | `1024` | The most tokens a reply may have, from 1 to 4096; a reply that reaches it ends there, `incomplete`. A model that thinks has an allowance for it on top |
+| `include` | `[]` | What a session is told on top: `response.judgment`, what the decision model found about the turn a reply answers, and `response.metrics`, what was heard of a reply and how long its steps took. They are for someone who studies a conversation and change more freely than the rest |
 | `audio.input.transcription.model` | `voxtral-mini-4b-realtime` | The recognizer |
 | `audio.input.turn_detection` | `{type: "semantic_vad", eagerness: "auto"}` | How a turn's end is found, see below |
 | `audio.input.gain_control` | `null` | `{type: "auto"}` raises the audio of a quiet microphone before anything hears it: one gain for the session, of at most 24 dB, found from how loud the sound in the audio is. For a microphone far from the people who speak, or a client that sends audio without a gain control of its own |
+| `audio.input.diarization` | `null` | `{}`, or `{model}` to name another diarization model of the router, tells the people who speak apart by voice: a spoken turn comes in the parts that one speaker said each, labelled "Speaker 1", "Speaker 2" in the order they were first heard, and the model reads a line for each |
 | `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
-| `assistant_name` | `Kevin` | What people call the assistant |
-| `multiple_speakers` | `false` | Tell the people who speak apart by voice: each turn names its speakers as numbers, in the order they were first heard, and says who said which of its words; the model reads a line for each, "Speaker 1: …", "Speaker 2: …" |
+| `assistant_name` | `Tinfoil` | What people call the assistant |
 | `respond` | `always` | Which spoken turns are answered: `always`, `when_addressed` (only turns meant for the assistant, for several people in a room), or `on_request` (only on `response.create`) |
 | `interruptions` | `any_speech` | What stops a reply that is being played: `any_sound` is any sound the detector takes for a voice, `any_speech` any recognized word, `intentional` only words meant for the assistant, and `off` nothing, the microphone being ignored until the reply ends (for speakers without echo cancellation) |
 
@@ -74,9 +75,9 @@ A setting the harness does not have is refused with `invalid_settings`.
 
 **Answering.** With `respond: "when_addressed"` the decision model also judges whether a spoken turn is meant for the assistant: it is named, the turn follows up on its answer, or the request is one for an assistant. A turn that is not gets `response.skipped` and stays in the conversation as speech the assistant heard. Typed turns are always answered.
 
-**Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `any_sound` it stops after 280 ms of what the detector takes for a voice, a cough or a noise included. Otherwise the words decide, and they come from the recognizer about a second behind the voice: the harness asks the client to play the reply lower (`output_audio_buffer.duck`) until then. With `any_speech` the first recognized word stops the reply, and a sound without words brings it back (`output_audio_buffer.restore`). With `intentional` the decision model reads the words as they come: a word of agreement or a remark to someone else brings the reply back and is kept in the conversation (`response.skipped` with `not_an_interruption`). Speech that gets no word within 3 s stops the reply.
+**Interruptions.** A reply that is not audible yet is dropped as soon as the caller goes on talking. Once it is audible, `interruptions` decides. With `any_sound` it stops after 280 ms of what the detector takes for a voice, a cough or a noise included. Otherwise the words decide, and they come from the recognizer about a second behind the voice: the harness asks the client to play the reply lower (`playback.duck`) until then. With `any_speech` the first recognized word stops the reply, and a sound without words brings it back (`playback.restore`). With `intentional` the decision model reads the words as they come: a word of agreement or a remark to someone else brings the reply back and is kept in the conversation (`response.skipped` with `not_an_interruption`). Speech that gets no word within 3 s stops the reply.
 
-**Speakers.** With `multiple_speakers` the session's audio also goes to the router's diarization service, with the caller's credential like every other request. A turn's words are told apart one by one, so that two people who speak without a pause between them are not one speaker: each run of words by one speaker comes as a `segment` event, and the turn's item keeps them as `segments`. The recognizer gives no times. A word is placed by when the recognizer sent it, and takes the speaker the diarizer heard there; a sentence in which one speaker has most of the words goes to that speaker whole. A segment's `start` and `end` are therefore estimates, and a word at a change of speaker can go to the wrong side of it.
+**Speakers.** With `audio.input.diarization` the session's audio also goes to the router's diarization service, with the caller's credential like every other request. A turn's words are told apart one by one, so that two people who speak without a pause between them are not one speaker: each run of words by one speaker comes as a `segment` event, and the turn's item keeps them as the `segments` of its content part. A client that knows who the speakers are may give its own labels in the items it supplies: the model reads "Ada: …" where the label is a name. The recognizer gives no times. A word is placed by when the recognizer sent it, and takes the speaker the diarizer heard there; a sentence in which one speaker has most of the words goes to that speaker whole. A segment's `start` and `end` are therefore estimates, and a word at a change of speaker can go to the wrong side of it.
 
 ### Differences from the Realtime API
 
@@ -84,9 +85,9 @@ A setting the harness does not have is refused with `invalid_settings`.
 - A reply is audio with a transcript or text alone; there are no images. `response.create` takes `instructions`, `model`, `reasoning`, `tools`, `output_modalities`, `max_output_tokens` and `audio.output` for its reply, and has no `conversation` or `input`: every reply answers the conversation and joins it.
 - `max_output_tokens` is a number; there is no `inf`.
 - `turn_detection` has no `create_response` and `interrupt_response`: `respond` and `interruptions` say the same and more.
-- Not in the Realtime API: the settings `assistant_name`, `multiple_speakers`, `respond` and `interruptions`; `audio.input.gain_control`; `question`, `max_hold_ms` and `max_pause_ms` in `turn_detection`; `speakers` and `segments` on a turn; `response.skipped`; `response.output_audio_segment.done`; `output_audio_buffer.duck` and `.restore`; `service.status`; `judgment` (what the decision model found) and `metrics` (what was heard, and timings) on a response.
-- The `speaker` of a transcription segment is a number, as in `speakers`, where the Realtime API has a label; a segment has no `content_index`.
-- Playback is the client's: it reports `output_audio_buffer.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `output_audio_buffer.clear`. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
+- Not in the Realtime API: the settings `assistant_name`, `respond` and `interruptions`; `audio.input.gain_control` and `audio.input.diarization`; `question`, `max_hold_ms` and `max_pause_ms` in `turn_detection`; `segments` on a spoken turn's content part; `protocol_revision`; the events `response.skipped`, `response.output_audio_sentence.done`, `service.status` and all of `playback`; and what `include` adds to a response, `judgment` and `metrics`.
+- `include` takes the two values above, and not the Realtime API's.
+- Playback is the client's, and the events about it have names of their own: the client reports `playback.started`, `.stopped` and `.cleared`, and the harness asks it to stop with `playback.clear`. The Realtime API's `output_audio_buffer` events go the other way and are not used. An interrupted reply's item ends where playback stopped, without a `conversation.item.truncate` from the client.
 - Items have one content part. `conversation.item.create` takes user and assistant messages and function calls with their outputs, and adds them at the end.
 
 ## Isolation

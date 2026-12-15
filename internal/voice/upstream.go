@@ -21,7 +21,7 @@ type Upstream interface {
 	Decide(ctx context.Context, request DecisionRequest) (map[string]float64, error)
 	// Diarize opens a diarizer that lasts until it is closed. It calls state
 	// when its connection changes.
-	Diarize(ctx context.Context, state func(state, detail string)) Diarizer
+	Diarize(ctx context.Context, model string, state func(state, detail string)) Diarizer
 	// Warm gets the connection to the services ready when it has been idle
 	// for long enough to be closed, so that a turn's requests find it open.
 	Warm(ctx context.Context)

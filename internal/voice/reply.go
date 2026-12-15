@@ -352,7 +352,7 @@ func (s *Session) run(r *reply) {
 // tool before the reply is admitted.
 func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 	instructions := r.settings.Instructions
-	room, label := r.settings.Respond == RespondWhenAddressed, r.settings.MultipleSpeakers
+	room, label := r.settings.Respond == RespondWhenAddressed, r.settings.Audio.Input.Diarization != nil
 	if room {
 		unlabeled := roomUnlabeled
 		if label {
@@ -609,7 +609,7 @@ func (s *Session) speakSentence(r *reply, next sentence) error {
 	s.mu.Unlock()
 	if err == nil && end > start {
 		from, to := start/samplesPerMS, end/samplesPerMS
-		s.emit(ServerEvent{Type: ServerAudioSegmentDone, ResponseID: r.id, ItemID: item, Text: next.text,
+		s.emit(ServerEvent{Type: ServerSentenceDone, ResponseID: r.id, ItemID: item, Text: next.text,
 			AudioStartMS: &from, AudioEndMS: &to})
 	}
 	return err
@@ -699,7 +699,7 @@ func (s *Session) interruptLocked(r *reply, reason string) {
 		s.finish(r, StatusCancelled, reason, 0, notPlayed)
 		return
 	}
-	s.emit(ServerEvent{Type: ServerOutputClear, ResponseID: r.id})
+	s.emit(ServerEvent{Type: ServerPlaybackClear, ResponseID: r.id})
 	position, source := 0, "the client reported where it stopped"
 	timeout := time.NewTimer(stopWait)
 	defer timeout.Stop()

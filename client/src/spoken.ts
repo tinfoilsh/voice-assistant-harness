@@ -54,7 +54,7 @@ export class SpokenText {
     this.audioMs += ms;
   }
 
-  /** A sentence of an item and the place of its audio, as `response.output_audio_segment.done` tells them. */
+  /** A sentence of an item and the place of its audio, as `response.output_audio_sentence.done` tells them. */
   addSegment(item: string, text: string, startMs: number, endMs: number): void {
     const words = this.wordsOf(item);
     const found = words.text.indexOf(text, words.placed);

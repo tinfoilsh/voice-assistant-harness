@@ -26,7 +26,7 @@ Create the assistant from a click, so that the browser lets the page play audio.
 
 A reply's words arrive ahead of its audio. `onSpoken` is called with the words that playback has reached, each time with more of them, for a page that shows a reply as it is spoken: `onSpoken: ({ item_id, text }) => show(item_id, text)`.
 
-`session` takes the harness's [settings](../README.md#settings), and `assistant.update` changes them later: how a turn's end is found, which turns are answered (`respond`), what talking over a reply does (`interruptions`), whether speakers are told apart (`multiple_speakers`). `assistant.sendText` sends a typed turn, `assistant.respond` asks for a reply when `respond` is `on_request`, `assistant.endTurn` ends a turn when turn detection is off, and `assistant.stop` stops a reply.
+`session` takes the harness's [settings](../README.md#settings), and `assistant.update` changes them later: how a turn's end is found, which turns are answered (`respond`), what talking over a reply does (`interruptions`), whether speakers are told apart (`audio.input.diarization`). `assistant.sendText` sends a typed turn, `assistant.respond` asks for a reply when `respond` is `on_request`, `assistant.endTurn` ends a turn when turn detection is off, and `assistant.stop` stops a reply.
 
 The browser keeps the assistant's own voice out of the microphone unless told otherwise. Some devices, an iPhone among them, then play everything through their telephone path. With `echoCancellation: "own"` the client opens the microphone as it is and cancels the echo in the page; `onEcho` tells about once a second whether it has learned the echo and how much it removes.
 

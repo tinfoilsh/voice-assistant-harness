@@ -79,7 +79,9 @@ const tools: Tool[] = [
 
 let assistant: VoiceAssistant | undefined;
 /** What was chosen here, for the session that follows one that ended. */
-let settings: SessionUpdate = {};
+/** This page shows what the decision model found and what a reply's steps took, so it asks for them. */
+const INCLUDE: Session["include"] = ["response.judgment", "response.metrics"];
+let settings: SessionUpdate = { include: INCLUDE };
 let history: Item[] = [];
 let attempt = 0;
 /** The spoken turn that ended last and has no reply yet, and when its speech stopped on this page's clock. */
@@ -90,8 +92,8 @@ const turnBubbles = new Map<string, HTMLElement>();
 const partials = new Map<string, string>();
 /** The parts of a turn by speaker, until the turn's words are complete. */
 const turnParts = new Map<string, Segment[]>();
-/** The turns each speaker took part in, by the speaker's number. */
-const speakerTurns = new Map<number, number>();
+/** The turns each speaker took part in, by the speaker's label, in the order they were first heard. */
+const speakerTurns = new Map<string, number>();
 /** The diarizer is being connected: its next connection numbers the speakers anew. */
 let diarizerConnecting = false;
 const replies = new Map<string, ReplyView>();
@@ -203,42 +205,39 @@ function showSettings(session: Session) {
   $<HTMLSelectElement>("sel-respond").value = session.respond;
   $<HTMLSelectElement>("sel-interruptions").value = session.interruptions;
   $<HTMLInputElement>("inp-name").value = session.assistant_name;
-  $<HTMLInputElement>("chk-speakers").checked = session.multiple_speakers;
-  $<HTMLInputElement>("chk-group").checked = session.multiple_speakers && session.respond === "when_addressed";
+  $<HTMLInputElement>("chk-speakers").checked = input.diarization !== null;
+  $<HTMLInputElement>("chk-group").checked = input.diarization !== null && session.respond === "when_addressed";
   $("btn-respond").hidden = session.respond !== "on_request";
   $("btn-end-turn").hidden = input.turn_detection !== null;
   settings = {
     model: session.model,
     output_modalities: session.output_modalities,
     reasoning: session.reasoning,
-    audio: { input: { turn_detection: input.turn_detection }, output: { model: output.model, voice: output.voice, speed: output.speed } },
+    include: INCLUDE,
+    audio: {
+      input: { turn_detection: input.turn_detection, diarization: input.diarization },
+      output: { model: output.model, voice: output.voice, speed: output.speed },
+    },
     assistant_name: session.assistant_name,
-    multiple_speakers: session.multiple_speakers,
     respond: session.respond,
     interruptions: session.interruptions,
   };
 }
 
-/** "Speaker 2", or "Speakers 2 and 1" when several people spoke in one turn. */
-function speakerNames(speakers: number[]) {
-  if (speakers.length === 1) return `Speaker ${speakers[0]}`;
-  return `Speakers ${speakers.slice(0, -1).join(", ")} and ${speakers.at(-1)}`;
-}
-
-function speakerChip(speaker: number, text: string) {
+/** A speaker's label in the speaker's color: the colors go by the order the speakers were first heard. */
+function speakerChip(speaker: string, text: string) {
   const chip = document.createElement("span");
   chip.className = "who";
-  chip.style.setProperty("--speaker", String(speaker));
+  chip.style.setProperty("--speaker", String([...speakerTurns.keys()].indexOf(speaker) + 1));
   chip.textContent = text;
   return chip;
 }
 
 /** Lists the speakers heard so far, each with the turns it took part in. */
 function showSpeakers() {
-  const heard = [...speakerTurns].sort(([one], [other]) => one - other);
-  $("speakers").hidden = heard.length === 0;
-  $("speakers").replaceChildren("Heard so far:", ...heard.map(([speaker, turns]) =>
-    speakerChip(speaker, `Speaker ${speaker} · ${turns} ${turns === 1 ? "turn" : "turns"}`)));
+  $("speakers").hidden = speakerTurns.size === 0;
+  $("speakers").replaceChildren("Heard so far:", ...[...speakerTurns].map(([speaker, turns]) =>
+    speakerChip(speaker, `${speaker} · ${turns} ${turns === 1 ? "turn" : "turns"}`)));
 }
 
 function forgetSpeakers() {
@@ -331,18 +330,16 @@ function onEvent(event: ServerEvent) {
       el.className = "msg user";
       el.textContent = event.transcript;
       if (parts) {
+        for (const speaker of new Set(parts.map((part) => part.speaker))) {
+          if (speaker) speakerTurns.set(speaker, (speakerTurns.get(speaker) ?? 0) + 1);
+        }
         // Who said which words: a line for each part of the turn.
         el.replaceChildren(...parts.map((part) => {
           const line = document.createElement("div");
           line.textContent = part.text;
-          if (part.speaker) line.prepend(speakerChip(part.speaker, `Speaker ${part.speaker}`));
+          if (part.speaker) line.prepend(speakerChip(part.speaker, part.speaker));
           return line;
         }));
-      } else if (event.speakers?.length) {
-        el.prepend(speakerChip(event.speakers[0]!, speakerNames(event.speakers)));
-      }
-      if (event.speakers?.length) {
-        for (const speaker of event.speakers) speakerTurns.set(speaker, (speakerTurns.get(speaker) ?? 0) + 1);
         showSpeakers();
       }
       break;
@@ -686,7 +683,7 @@ $<HTMLSelectElement>("sel-turns").onchange = (event) => choose({ audio: { input:
 $<HTMLSelectElement>("sel-respond").onchange = (event) => choose({ respond: picked(event) as Session["respond"] });
 $<HTMLSelectElement>("sel-interruptions").onchange = (event) => choose({ interruptions: picked(event) as Session["interruptions"] });
 $<HTMLInputElement>("inp-name").onchange = (event) => choose({ assistant_name: picked(event).trim() });
-$<HTMLInputElement>("chk-speakers").onchange = (event) => choose({ multiple_speakers: (event.target as HTMLInputElement).checked });
+$<HTMLInputElement>("chk-speakers").onchange = (event) => choose({ audio: { input: { diarization: (event.target as HTMLInputElement).checked ? {} : null } } });
 $<HTMLInputElement>("chk-own-aec").checked = OWN_ECHO;
 $("lbl-aec").hidden = OWN_ECHO;
 $<HTMLInputElement>("chk-own-aec").onchange = (event) => {
@@ -697,7 +694,7 @@ $<HTMLInputElement>("chk-own-aec").onchange = (event) => {
 };
 $<HTMLInputElement>("chk-group").onchange = (event) => {
   const on = (event.target as HTMLInputElement).checked;
-  choose({ multiple_speakers: on, respond: on ? "when_addressed" : "always" });
+  choose({ audio: { input: { diarization: on ? {} : null } }, respond: on ? "when_addressed" : "always" });
 };
 $("btn-respond").onclick = () => assistant?.respond();
 $("btn-end-turn").onclick = () => assistant?.endTurn();

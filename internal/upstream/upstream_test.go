@@ -479,7 +479,7 @@ type listener struct {
 }
 
 func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != diarizationPath || r.URL.Query().Get("model") != diarizationModel {
+	if r.URL.Path != diarizationPath || r.URL.Query().Get("model") != voice.DefaultDiarizer {
 		http.NotFound(w, r)
 		return
 	}
@@ -615,7 +615,7 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 	service := &listener{}
 	up := listening(t, service)
 	seen := newStates()
-	diarizer := up.Diarize(context.Background(), seen.report)
+	diarizer := up.Diarize(context.Background(), voice.DefaultDiarizer, seen.report)
 	defer diarizer.Close()
 
 	if empty := heard(t, diarizer.Commit()); empty.Err != nil || len(empty.Seconds) != 0 {
@@ -650,7 +650,7 @@ func TestDiarizerTimesEachSpeakerOfAStretch(t *testing.T) {
 func TestDiarizerSendsTheAudioAndNoSilenceOfItsOwn(t *testing.T) {
 	service := &listener{}
 	up := listening(t, service)
-	diarizer := up.Diarize(context.Background(), newStates().report)
+	diarizer := up.Diarize(context.Background(), voice.DefaultDiarizer, newStates().report)
 	defer diarizer.Close()
 
 	var sent []byte
@@ -669,7 +669,7 @@ func TestDiarizerKeepsStretchesApartInOneAnswer(t *testing.T) {
 	// The service answers so late that one event holds both stretches.
 	first, second := voiced(1, 100), voiced(2, 80)
 	up := listening(t, &listener{quietUntil: (len(first) + len(second) + 2*len(quiet)) / 2})
-	diarizer := up.Diarize(context.Background(), newStates().report)
+	diarizer := up.Diarize(context.Background(), voice.DefaultDiarizer, newStates().report)
 	defer diarizer.Close()
 
 	diarizer.Append(first)
@@ -716,7 +716,7 @@ func TestDiarizerFailsTheStretchAndReconnects(t *testing.T) {
 	service := &listener{dropFirst: true}
 	up := listening(t, service)
 	seen := newStates()
-	diarizer := up.Diarize(context.Background(), seen.report)
+	diarizer := up.Diarize(context.Background(), voice.DefaultDiarizer, seen.report)
 	defer diarizer.Close()
 
 	seen.await(t, StateReady)
@@ -737,7 +737,7 @@ func TestDiarizerLeavesAConnectionThatAnnouncesAStepOutOfRange(t *testing.T) {
 	for _, step := range []float64{-1, 0, 1e300} {
 		service := &listener{firstStep: &step}
 		seen := newStates()
-		diarizer := listening(t, service).Diarize(context.Background(), seen.report)
+		diarizer := listening(t, service).Diarize(context.Background(), voice.DefaultDiarizer, seen.report)
 
 		seen.await(t, StateError)
 		seen.await(t, StateReady)
@@ -752,7 +752,7 @@ func TestDiarizerLeavesAConnectionThatAnnouncesAStepOutOfRange(t *testing.T) {
 func TestDiarizerTriesAgainWhenTheRouterRefuses(t *testing.T) {
 	service := &listener{refuseFirst: true}
 	seen := newStates()
-	diarizer := listening(t, service).Diarize(context.Background(), seen.report)
+	diarizer := listening(t, service).Diarize(context.Background(), voice.DefaultDiarizer, seen.report)
 	defer diarizer.Close()
 
 	seen.await(t, StateError)

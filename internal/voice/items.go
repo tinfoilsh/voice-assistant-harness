@@ -26,13 +26,13 @@ func (item *Item) text() string {
 	return item.Content[0].Transcript
 }
 
-func spokenItem(id, role, words string, speakers []int) Item {
+func spokenItem(id, role, words string, segments []Segment) Item {
 	kind := ContentInputAudio
 	if role == RoleAssistant {
 		kind = ContentOutputAudio
 	}
-	return Item{ID: id, Type: ItemMessage, Role: role, Status: ItemCompleted, Speakers: speakers,
-		Content: []Content{{Type: kind, Transcript: words}}}
+	return Item{ID: id, Type: ItemMessage, Role: role, Status: ItemCompleted,
+		Content: []Content{{Type: kind, Transcript: words, Segments: segments}}}
 }
 
 // newItemID names the next item of the conversation. Session.mu is held.

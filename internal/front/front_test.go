@@ -83,7 +83,7 @@ func (u *stub) Decide(context.Context, voice.DecisionRequest) (map[string]float6
 	return nil, context.Canceled
 }
 
-func (u *stub) Diarize(context.Context, func(string, string)) voice.Diarizer { return nil }
+func (u *stub) Diarize(context.Context, string, func(string, string)) voice.Diarizer { return nil }
 
 func (u *stub) Warm(context.Context) {}
 
@@ -313,10 +313,10 @@ func (c *call) turn() []voice.Item {
 		c.t.Fatalf("audio event carries %d bytes: %v", len(audio), err)
 	}
 	c.await(voice.ServerAudioDone)
-	c.send(voice.ClientEvent{Type: voice.ClientOutputStarted, ResponseID: started})
-	c.send(voice.ClientEvent{Type: voice.ClientOutputStopped, ResponseID: started})
+	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStarted, ResponseID: started})
+	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStopped, ResponseID: started})
 	heard = append(heard, *c.await(voice.ServerItemDone).Item)
-	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || done.Metrics.TextHeard != replyWords {
+	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || len(done.Output) != 1 || done.Output[0].Content[0].Transcript != replyWords {
 		c.t.Fatalf("reply ended as %+v", done)
 	}
 	return heard

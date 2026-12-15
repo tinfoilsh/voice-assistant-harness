@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -23,8 +24,10 @@ const (
 type Session struct {
 	up   Upstream
 	emit func(ServerEvent)
-	ctx  context.Context
-	stop context.CancelFunc
+	// shows holds what the settings include, for emit to read.
+	shows atomic.Uint32
+	ctx   context.Context
+	stop  context.CancelFunc
 	// flow is held while a reply starts, is interrupted or is finished, so
 	// those happen one at a time.
 	flow  chan struct{}
@@ -114,7 +117,49 @@ type arrival struct {
 // and must not block.
 func NewSession(ctx context.Context, up Upstream, emit func(ServerEvent)) *Session {
 	ctx, stop := context.WithCancel(ctx)
-	return &Session{up: up, emit: emit, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), settings: DefaultSettings()}
+	s := &Session{up: up, ctx: ctx, stop: stop, flow: make(chan struct{}, 1), settings: DefaultSettings()}
+	s.emit = func(event ServerEvent) { emit(s.shown(event)) }
+	return s
+}
+
+// What a session's settings include, as bits of Session.shows.
+const (
+	showJudgment = 1 << iota
+	showMetrics
+)
+
+// show notes what the settings include. Session.mu is held, or the session
+// has not started.
+func (s *Session) show(settings Settings) {
+	var shows uint32
+	if slices.Contains(settings.Include, IncludeJudgment) {
+		shows |= showJudgment
+	}
+	if slices.Contains(settings.Include, IncludeMetrics) {
+		shows |= showMetrics
+	}
+	s.shows.Store(shows)
+}
+
+// shown is an event as the client is to see it: without what the decision
+// model found and without a reply's metrics, unless the settings include
+// them.
+func (s *Session) shown(event ServerEvent) ServerEvent {
+	shows := s.shows.Load()
+	if shows&showJudgment == 0 {
+		event.Judgment = nil
+	}
+	if reply := event.Response; reply != nil && (shows&showJudgment == 0 && reply.Judgment != nil || shows&showMetrics == 0 && reply.Metrics != nil) {
+		bare := *reply
+		if shows&showJudgment == 0 {
+			bare.Judgment = nil
+		}
+		if shows&showMetrics == 0 {
+			bare.Metrics = nil
+		}
+		event.Response = &bare
+	}
+	return event
 }
 
 // Start applies the settings the session opens with, as a session.update
@@ -129,12 +174,13 @@ func (s *Session) Start(initial []byte) error {
 		return err
 	}
 	s.settings = settings
+	s.show(settings)
 	s.listen(settings.Audio.Input.TurnDetection)
-	s.emit(ServerEvent{Type: ServerSessionCreated, Session: &settings})
+	s.emit(ServerEvent{Type: ServerSessionCreated, ProtocolRevision: ProtocolRevision, Session: &settings})
 	// The services are started once the session is announced: each reports
 	// its state to the client, which expects session.created first.
-	if settings.MultipleSpeakers {
-		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+	if told := settings.Audio.Input.Diarization; told != nil {
+		s.diarizer = s.up.Diarize(s.ctx, told.Model, s.diarizerState)
 	}
 	s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	return nil
@@ -191,7 +237,7 @@ func (s *Session) Handle(event ClientEvent) {
 		s.respond(event, returned)
 	case ClientResponseCancel:
 		s.cancel(event)
-	case ClientOutputStarted, ClientOutputStopped, ClientOutputCleared:
+	case ClientPlaybackStarted, ClientPlaybackStopped, ClientPlaybackCleared:
 		s.playback(event)
 	default:
 		s.fail(CodeInvalidEvent, "unknown event type", event.EventID)
@@ -243,9 +289,11 @@ func (s *Session) update(event ClientEvent) {
 	s.mu.Lock()
 	settings, err := s.settings.with(update)
 	var diarizer, closing Diarizer
-	if err == nil && settings.MultipleSpeakers != s.settings.MultipleSpeakers {
-		if closing = s.diarizer; settings.MultipleSpeakers {
-			diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+	told, earlier := settings.Audio.Input.Diarization, s.settings.Audio.Input.Diarization
+	rehear := err == nil && ((told == nil) != (earlier == nil) || (told != nil && *told != *earlier))
+	if rehear {
+		if closing = s.diarizer; told != nil {
+			diarizer = s.up.Diarize(s.ctx, told.Model, s.diarizerState)
 		}
 	}
 	if err != nil {
@@ -253,7 +301,7 @@ func (s *Session) update(event ClientEvent) {
 		s.fail(CodeInvalidSettings, err.Error(), event.EventID)
 		return
 	}
-	if settings.MultipleSpeakers != s.settings.MultipleSpeakers {
+	if rehear {
 		s.diarizer = diarizer
 	}
 	reconnect := settings.Audio.Input.Transcription.Model != s.settings.Audio.Input.Transcription.Model
@@ -264,6 +312,7 @@ func (s *Session) update(event ClientEvent) {
 		s.ear.level = leveler{}
 	}
 	s.settings = settings
+	s.show(settings)
 	var previous Transcriber
 	if reconnect {
 		previous = s.recognizer
@@ -424,15 +473,14 @@ func (s *Session) finishTurn(t *turn) {
 		s.answerOpenTurn()
 		return
 	}
-	speakers := s.speakers(t)
+	s.awaitVoices(t)
 	segments := spokenSegments(t)
 	for index, part := range segments {
-		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1),
+		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1), ContentIndex: new(int),
 			Text: part.Text, Speaker: part.Speaker, Start: &part.Start, End: &part.End})
 	}
-	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text, Speakers: speakers})
-	item := spokenItem(t.item, RoleUser, text, speakers)
-	item.Segments = segments
+	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text})
+	item := spokenItem(t.item, RoleUser, text, segments)
 	s.mu.Lock()
 	respond := s.settings.Respond
 	s.mu.Unlock()
@@ -479,12 +527,11 @@ func (s *Session) addItem(item Item) {
 	s.emit(ServerEvent{Type: ServerItemDone, Item: &item})
 }
 
-// speakers returns who spoke in a turn, as far as the diarizer says within
-// speakerWait.
-func (s *Session) speakers(t *turn) []int {
+// awaitVoices takes in who spoke in each stretch of a turn, as far as the
+// diarizer says within speakerWait.
+func (s *Session) awaitVoices(t *turn) {
 	timeout := time.NewTimer(speakerWait)
 	defer timeout.Stop()
-	var stretches []Voices
 	for _, pending := range t.segments {
 		if pending.voices == nil {
 			continue
@@ -492,16 +539,14 @@ func (s *Session) speakers(t *turn) []int {
 		select {
 		case voices := <-pending.voices:
 			if voices.Err == nil {
-				stretches = append(stretches, voices)
 				pending.spoke = &voices
 			}
 		case <-timeout.C:
-			return heardSpeakers(stretches)
+			return
 		case <-s.ctx.Done():
-			return nil
+			return
 		}
 	}
-	return heardSpeakers(stretches)
 }
 
 // createItem adds an entry to the conversation: a typed turn, or an entry of
@@ -547,7 +592,10 @@ func (s *Session) createItem(event ClientEvent) {
 		return
 	}
 	added := *item
-	added.ID, added.Speakers, added.Segments = s.newItemID(), slices.Clone(item.Speakers), slices.Clone(item.Segments)
+	added.ID, added.Content = s.newItemID(), slices.Clone(item.Content)
+	for index := range added.Content {
+		added.Content[index].Segments = slices.Clone(added.Content[index].Segments)
+	}
 	// A reply that was cut off stays one in a conversation that is restored.
 	if added.Status != ItemIncomplete {
 		added.Status = ItemCompleted
@@ -646,7 +694,7 @@ func (s *Session) playback(event ClientEvent) {
 	}
 	played := r.played
 	switch event.Type {
-	case ClientOutputStarted:
+	case ClientPlaybackStarted:
 		if !r.playbackStarted {
 			r.playbackStarted, r.audible, r.audibleSince = true, true, time.Now()
 			r.markLocked("playback_started")
@@ -656,9 +704,9 @@ func (s *Session) playback(event ClientEvent) {
 	}
 	s.mu.Unlock()
 	switch event.Type {
-	case ClientOutputStopped:
+	case ClientPlaybackStopped:
 		r.drainOnce.Do(func() { close(r.drained) })
-	case ClientOutputCleared:
+	case ClientPlaybackCleared:
 		select {
 		case r.stopped <- played:
 		default:
