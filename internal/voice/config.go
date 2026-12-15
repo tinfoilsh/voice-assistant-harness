@@ -20,6 +20,10 @@ const (
 	DefaultTranscriber     = "voxtral-mini-4b-realtime"
 	DefaultSpeechModel     = "qwen3-tts"
 	DefaultSpeed           = 1.0
+	// DefaultMaxOutputTokens bounds a reply unless the client says, and
+	// maxOutputTokens is the most it may say.
+	DefaultMaxOutputTokens = 1024
+	maxOutputTokens        = 4096
 	DefaultAssistantName   = "Kevin"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
@@ -86,6 +90,7 @@ func DefaultSettings() Settings {
 		Reasoning:        Reasoning{Effort: DefaultReasoningEffort},
 		Tools:            []Tool{},
 		OutputModalities: []string{ModalityAudio},
+		MaxOutputTokens:  DefaultMaxOutputTokens,
 		Audio: Audio{
 			Input: AudioInput{
 				Format:        Format{Type: FormatPCM, Rate: InputSampleRate},
@@ -128,7 +133,7 @@ func parseResponse(raw json.RawMessage) (*SettingsUpdate, error) {
 		return nil, err
 	}
 	settings := &SettingsUpdate{Instructions: update.Instructions, Model: update.Model, Reasoning: update.Reasoning,
-		Tools: update.Tools, OutputModalities: update.OutputModalities}
+		Tools: update.Tools, OutputModalities: update.OutputModalities, MaxOutputTokens: update.MaxOutputTokens}
 	if update.Audio != nil {
 		settings.Audio = &AudioUpdate{Output: update.Audio.Output}
 	}
@@ -236,6 +241,12 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 			return c, fmt.Errorf(`output_modalities must be ["%s"] or ["%s"]`, ModalityAudio, ModalityText)
 		}
 		c.OutputModalities = slices.Clone(modalities)
+	}
+	if u.MaxOutputTokens != nil {
+		if *u.MaxOutputTokens < 1 || *u.MaxOutputTokens > maxOutputTokens {
+			return c, fmt.Errorf("max_output_tokens must be from 1 to %d", maxOutputTokens)
+		}
+		c.MaxOutputTokens = *u.MaxOutputTokens
 	}
 	if u.MultipleSpeakers != nil {
 		c.MultipleSpeakers = *u.MultipleSpeakers

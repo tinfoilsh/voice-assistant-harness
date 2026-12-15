@@ -437,7 +437,7 @@ func TestSpokenTurnIsAnsweredAndKeptAsHeard(t *testing.T) {
 	if got := c.history(); !slices.Equal(got, []string{"user:How is the weather?", "assistant:It is sunny today. Bring a hat."}) {
 		t.Fatalf("history %q", got)
 	}
-	if request := up.requests[0]; request.MaxTokens != maxReplyTokens || request.Messages[0].Role != "system" || request.ReasoningEffort != DefaultReasoningEffort {
+	if request := up.requests[0]; request.MaxTokens != DefaultMaxOutputTokens || request.Messages[0].Role != "system" || request.ReasoningEffort != DefaultReasoningEffort {
 		t.Fatalf("model request %+v", request)
 	}
 	if spoken := up.spoken; len(spoken) != 2 || spoken[0].Text != "It is sunny today." || spoken[1].Text != "Bring a hat." {
@@ -581,7 +581,7 @@ func TestSpeedShortensAudioAndThinkingStaysOutOfHistory(t *testing.T) {
 	if want := testRuneMS * len("Forty two is the answer to that.") / 2; done.AudioMS != want || done.Speech[0].SourceSamples != 2*want*samplesPerMS {
 		t.Fatalf("%d ms from %d samples, want %d ms", done.AudioMS, done.Speech[0].SourceSamples, want)
 	}
-	if done.ReasoningTokens == 0 || up.requests[0].MaxTokens != maxReplyTokens+maxReasoningTokens || up.requests[0].ReasoningEffort != "high" {
+	if done.ReasoningTokens == 0 || up.requests[0].MaxTokens != DefaultMaxOutputTokens+maxReasoningTokens || up.requests[0].ReasoningEffort != "high" {
 		t.Fatalf("metrics %+v, request %+v", done, up.requests[0])
 	}
 	if got := c.history(); !slices.Equal(got, []string{"user:Question", "assistant:Forty two is the answer to that."}) {
@@ -745,6 +745,7 @@ func TestAResponseTakesSettingsOfItsOwn(t *testing.T) {
 		"respond":           `{"respond":"always"}`,
 		"audio.input":       `{"audio":{"input":{"turn_detection":null}}}`,
 		"output_modalities": `{"output_modalities":[]}`,
+		"max_output_tokens": `{"max_output_tokens":0}`,
 	} {
 		before := c.count(ServerError)
 		c.send(ClientResponseCreate, ClientEvent{Response: json.RawMessage(settings), EventID: name})
@@ -757,7 +758,7 @@ func TestAResponseTakesSettingsOfItsOwn(t *testing.T) {
 	}
 
 	c.send(ClientResponseCreate, ClientEvent{Response: json.RawMessage(
-		`{"instructions":"Summarize.","model":"gpt-oss-120b","output_modalities":["text"],"tools":[]}`)})
+		`{"instructions":"Summarize.","model":"gpt-oss-120b","output_modalities":["text"],"max_output_tokens":3000,"tools":[]}`)})
 	if created := c.next(ServerResponseCreated, 1).Response; !slices.Equal(created.OutputModalities, []string{ModalityText}) {
 		t.Fatalf("the reply was announced as %+v", created)
 	}
@@ -767,10 +768,10 @@ func TestAResponseTakesSettingsOfItsOwn(t *testing.T) {
 	c.typed("Hello again")
 	c.playAll(2)
 	summary, spoken := up.requests[0], up.requests[1]
-	if summary.Model != "gpt-oss-120b" || deref(summary.Messages[0].Content) != "Summarize." {
+	if summary.Model != "gpt-oss-120b" || deref(summary.Messages[0].Content) != "Summarize." || summary.MaxTokens != 3000 {
 		t.Fatalf("the reply with settings of its own asked %+v", summary)
 	}
-	if spoken.Model != DefaultModel || deref(spoken.Messages[0].Content) != DefaultInstructions || len(up.spoken) != 1 {
+	if spoken.Model != DefaultModel || deref(spoken.Messages[0].Content) != DefaultInstructions || spoken.MaxTokens != DefaultMaxOutputTokens || len(up.spoken) != 1 {
 		t.Fatalf("the next reply asked %+v and spoke %+v", spoken, up.spoken)
 	}
 	if c.count(ServerSessionUpdated) != 0 {
@@ -794,6 +795,7 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 		"16000":               `{"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}}}}`,
 		"function":            `{"tools":[{"type":"function"}]}`,
 		"output_modalities":   `{"output_modalities":["audio","text"]}`,
+		"max_output_tokens":   `{"max_output_tokens":4097}`,
 	} {
 		before := c.count(ServerError)
 		c.update(settings)
@@ -805,7 +807,7 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 		t.Fatalf("a refused setting changed the session: %v", c.types())
 	}
 
-	c.update(`{"audio":{"output":{"model":"voxtral-tts"},"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":800}}}}`)
+	c.update(`{"max_output_tokens":300,"audio":{"output":{"model":"voxtral-tts"},"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":800}}}}`)
 	updated := c.next(ServerSessionUpdated, 1).Session
 	if updated.Audio.Output.Speed != DefaultSpeed || updated.Audio.Output.Voice != defaultVoices["voxtral-tts"] ||
 		*updated.Audio.Input.TurnDetection != (TurnDetection{Type: TurnSilence, Threshold: startThreshold, PrefixPaddingMS: 320, SilenceDurationMS: 800}) {
@@ -815,6 +817,9 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 	c.playAll(1)
 	if spoken := up.spoken[0]; spoken.Model != "voxtral-tts" || spoken.Voice != defaultVoices["voxtral-tts"] {
 		t.Fatalf("speech request %+v", spoken)
+	}
+	if asked := up.requests[0].MaxTokens; asked != 300 {
+		t.Fatalf("the reply was given %d tokens", asked)
 	}
 	if len(up.judged()) != 0 {
 		t.Fatalf("a turn that silence ends was judged: %+v", up.judged())

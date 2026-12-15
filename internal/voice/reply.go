@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	// A reply's tokens are bounded, and thinking counts against the bound,
-	// so thinking gets its own allowance on top.
-	maxReplyTokens     = 1024
+	// A reply's tokens are bounded by its settings, and thinking counts
+	// against the bound, so thinking gets its own allowance on top.
 	maxReasoningTokens = 2048
 	maxToolRounds      = 4
 	// sentencePause is the silence between two sentences of a reply. A voice
@@ -369,7 +368,7 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 	s.mu.Unlock()
 	tools := chatTools(r.settings.Tools)
 	written := r.settings.textOnly()
-	limit := maxReplyTokens
+	limit := r.settings.MaxOutputTokens
 	if r.settings.Reasoning.Effort != reasoningOff {
 		limit += maxReasoningTokens
 	}
