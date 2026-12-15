@@ -1,4 +1,4 @@
-import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type Item, type Judgment, type Response, type ServerEvent, type Session, type SessionUpdate, type Tool, type TurnDetection } from "tinfoil-voice";
+import { SESSION_KEY_FORMAT, SESSION_KEY_ID, sessionKey, VoiceAssistant, type Activity, type AssistantOptions, type EchoReadings, type Item, type Judgment, type Response, type ServerEvent, type Session, type SessionUpdate, type Tool, type TurnDetection } from "tinfoil-voice";
 
 const VOICES: Record<string, string[]> = {
   "qwen3-tts": ["serena", "vivian", "aiden", "dylan", "eric", "ryan", "ono_anna", "sohee", "uncle_fu"],
@@ -93,7 +93,12 @@ const speakerTurns = new Map<number, number>();
 /** The diarizer is being connected: its next connection numbers the speakers anew. */
 let diarizerConnecting = false;
 const replies = new Map<string, ReplyView>();
+/** `?echo=own`: this page cancels echo itself. An assistant is made for one or the other, so the choice reloads the page. */
+const ECHO_PARAMETER = "echo";
+const OWN_ECHO = new URLSearchParams(location.search).get(ECHO_PARAMETER) === "own";
 const va = {
+  /** What the page's echo canceller last told of its work. */
+  echo: undefined as EchoReadings | undefined,
   events: [] as (ServerEvent & { at: number; bytes?: number })[],
   metrics: [] as Metric[],
   /** The words of each reply as playback reached them. */
@@ -504,6 +509,8 @@ async function connect() {
         showWords(reply, false);
       },
       onLevel: (rms) => ($("meter-bar").style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 180))}%`),
+      echoCancellation: OWN_ECHO ? "own" : "browser",
+      onEcho: showEcho,
       onMicrophoneEnded: () => {
         showMicrophone(false);
         banner("The microphone stopped. Check the input device and press Start again.", "warn");
@@ -573,12 +580,20 @@ async function toggleMicrophone() {
   setPill("mic", "pending", "asking for permission…");
   try {
     await assistant.unlockAudio();
-    await assistant.startMicrophone({ echoCancellation: $<HTMLInputElement>("chk-aec").checked });
+    await assistant.startMicrophone(OWN_ECHO ? undefined : { echoCancellation: $<HTMLInputElement>("chk-aec").checked });
     showMicrophone(true);
     if (va.state.banner.includes("icrophone")) banner("");
   } catch (error) {
     microphoneProblem(error);
   }
+}
+
+function showEcho(readings: EchoReadings) {
+  va.echo = readings;
+  const learned = readings.learned ? `learned after ${readings.learnedAfterMs} ms of the assistant's voice` : "not learned yet";
+  $("echo-readings").textContent =
+    `echo: ${learned}; the filter removes ${readings.removedDb.toFixed(0)} dB; strongest ${readings.delayMs.toFixed(0)} ms after it is played; ` +
+    `opened for a talker ${readings.opened} times`;
 }
 
 /** Plays a recording into the capture path, as if it were the microphone. */
@@ -651,6 +666,14 @@ $<HTMLSelectElement>("sel-respond").onchange = (event) => choose({ respond: pick
 $<HTMLSelectElement>("sel-interruptions").onchange = (event) => choose({ interruptions: picked(event) as Session["interruptions"] });
 $<HTMLInputElement>("inp-name").onchange = (event) => choose({ assistant_name: picked(event).trim() });
 $<HTMLInputElement>("chk-speakers").onchange = (event) => choose({ multiple_speakers: (event.target as HTMLInputElement).checked });
+$<HTMLInputElement>("chk-own-aec").checked = OWN_ECHO;
+$("lbl-aec").hidden = OWN_ECHO;
+$<HTMLInputElement>("chk-own-aec").onchange = (event) => {
+  const url = new URL(location.href);
+  if ((event.target as HTMLInputElement).checked) url.searchParams.set(ECHO_PARAMETER, "own");
+  else url.searchParams.delete(ECHO_PARAMETER);
+  location.assign(url);
+};
 $<HTMLInputElement>("chk-group").onchange = (event) => {
   const on = (event.target as HTMLInputElement).checked;
   choose({ multiple_speakers: on, respond: on ? "when_addressed" : "always" });

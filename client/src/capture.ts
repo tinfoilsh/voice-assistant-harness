@@ -1,3 +1,4 @@
+import type { EchoReadings } from "./echo.js";
 import { INPUT_SAMPLE_RATE } from "./protocol.js";
 import { CAPTURE_PROCESSOR, CAPTURE_WORKLET, addWorklet } from "./worklets.js";
 
@@ -8,7 +9,23 @@ export interface CaptureHandlers {
   onLevel?: (rms: number) => void;
   /** The microphone stopped by itself, for example when it was unplugged. */
   onMicrophoneEnded?: () => void;
+  /** What a capture that cancels echo itself tells of that work, about once a second. */
+  onEcho?: (readings: EchoReadings) => void;
 }
+
+/**
+ * What the page plays, for a capture that takes its echo out of the
+ * microphone itself: the node that carries it, and the context that node and
+ * the capture then share.
+ */
+export interface Played {
+  context: AudioContext;
+  node: AudioNode;
+}
+
+/** The microphone as it is, for a capture that cancels echo itself: the browser's processing would work against it. */
+const UNPROCESSED: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+const PROCESSED: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 
 /** Turns a microphone, or any audio node, into 16 kHz mono PCM windows. */
 export class Capture {
@@ -18,27 +35,41 @@ export class Capture {
   private stream: MediaStream | undefined;
   private source: MediaStreamAudioSourceNode | undefined;
   private readonly handlers: CaptureHandlers;
+  private readonly played: Played | undefined;
 
-  private constructor(context: AudioContext, input: AudioWorkletNode, handlers: CaptureHandlers) {
+  private constructor(context: AudioContext, input: AudioWorkletNode, handlers: CaptureHandlers, played: Played | undefined) {
     this.context = context;
     this.input = input;
     this.handlers = handlers;
+    this.played = played;
     input.port.onmessage = (event: MessageEvent) => {
-      const data = event.data as { type: string; pcm: ArrayBuffer; rms: number };
+      const data = event.data as { type: string; pcm: ArrayBuffer; rms: number; readings: EchoReadings };
       if (data.type === "frame") handlers.onFrame(new Int16Array(data.pcm));
       else if (data.type === "level") handlers.onLevel?.(data.rms);
+      else if (data.type === "echo") handlers.onEcho?.(data.readings);
     };
   }
 
-  static async create(handlers: CaptureHandlers): Promise<Capture> {
-    const context = new AudioContext({ latencyHint: "interactive" });
+  /**
+   * With `played`, the capture takes the echo of what the page plays out of
+   * the microphone itself, and opens the microphone without the browser's
+   * echo cancellation.
+   */
+  static async create(handlers: CaptureHandlers, played?: Played): Promise<Capture> {
+    const context = played?.context ?? new AudioContext({ latencyHint: "interactive" });
     await addWorklet(context, CAPTURE_WORKLET);
-    const input = new AudioWorkletNode(context, CAPTURE_PROCESSOR, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    const input = new AudioWorkletNode(context, CAPTURE_PROCESSOR, {
+      numberOfInputs: played ? 2 : 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: { cancelEcho: played !== undefined },
+    });
+    played?.node.connect(input, 0, 1);
     // A silent path to the destination keeps the node running in every browser.
     const sink = context.createGain();
     sink.gain.value = 0;
     input.connect(sink).connect(context.destination);
-    return new Capture(context, input, handlers);
+    return new Capture(context, input, handlers, played);
   }
 
   get microphone(): MediaStreamTrack | undefined {
@@ -55,7 +86,7 @@ export class Capture {
     await this.context.resume();
     const stream = await navigator.mediaDevices.getUserMedia({
       video: false,
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, ...constraints },
+      audio: { ...(this.played ? UNPROCESSED : PROCESSED), channelCount: 1, ...constraints },
     });
     this.stream = stream;
     this.source = this.context.createMediaStreamSource(stream);
@@ -77,7 +108,10 @@ export class Capture {
   async close(): Promise<void> {
     this.stopMicrophone();
     this.enable(false);
-    await this.context.close();
+    if (!this.played) return this.context.close();
+    // The context is the player's to close.
+    this.played.node.disconnect(this.input);
+    this.input.disconnect();
   }
 }
 

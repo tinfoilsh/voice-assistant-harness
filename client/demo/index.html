@@ -51,7 +51,9 @@
       <label title="How much the model thinks before it answers. Thinking is shown here but not spoken, and it delays the reply. Applies from the next reply.">Thinking
         <select id="sel-think"></select>
       </label>
-      <label><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+      <label id="lbl-aec"><input type="checkbox" id="chk-aec" checked> echo cancellation</label>
+      <label title="This page takes the assistant's voice out of the microphone itself and opens the microphone without the browser's processing, which on some devices plays everything through the telephone path. Opens a new session."><input type="checkbox" id="chk-own-aec"> by this page</label>
+      <span id="echo-readings"></span>
     </div>
     <div class="controls small">
       <label title="How the harness finds the end of your turn in the audio (audio.input.turn_detection). By the words: after a short silence a decision model reads the turn, and one that does not sound finished is given longer to go on. By silence: the pause alone decides. By hand: this page ends each turn.">A turn ends

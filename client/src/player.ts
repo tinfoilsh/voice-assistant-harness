@@ -62,10 +62,15 @@ export class Player {
     };
   }
 
-  static async create(handlers: PlayerHandlers, prebufferMs = 200): Promise<Player> {
+  /**
+   * `ownRate`: the context runs at the rate of the replies when the browser
+   * allows it. A context that a microphone enters too runs at the device's
+   * rate instead: not every browser resamples a microphone.
+   */
+  static async create(handlers: PlayerHandlers, prebufferMs = 200, ownRate = true): Promise<Player> {
     let context: AudioContext;
     try {
-      context = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE, latencyHint: "interactive" });
+      context = new AudioContext(ownRate ? { sampleRate: OUTPUT_SAMPLE_RATE, latencyHint: "interactive" } : { latencyHint: "interactive" });
     } catch {
       context = new AudioContext({ latencyHint: "interactive" });
     }
@@ -74,6 +79,11 @@ export class Player {
     const volume = context.createGain();
     output.connect(volume).connect(context.destination);
     return new Player(context, output, volume, prebufferMs, handlers);
+  }
+
+  /** The node that carries what is played, at the volume it is played at. */
+  get rendered(): AudioNode {
+    return this.volume;
   }
 
   /** Whether the browser lets the page play audio yet. */
