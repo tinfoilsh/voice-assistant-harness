@@ -126,6 +126,9 @@ const EC_NEAR_AROUND = 2;
 const EC_COULD_RATE = 0.02;
 const EC_NEAR = 1;
 const EC_NEAR_AFTER = 2;
+// A few bands alone open the output only after EC_NEAR_AFTER_FEW blocks: echo at a pitch that is
+// new to the filter is over sooner, and a talker is in many bands by then.
+const EC_NEAR_AFTER_FEW = 6;
 const EC_NEAR_BLOCKS = 16;
 // In the open output, left-over echo is taken out EC_OVER times over.
 const EC_OVER = 3;
@@ -221,6 +224,7 @@ class EchoCanceller {
     this.echoless = false;
     this.near = 0;
     this.nearFor = 0;
+    this.manyFor = 0;
     // For the readings: the far-end audio it took to learn, what was heard and what the filter
     // left of it, and how often the output opened for a talker.
     this.learnedAfter = -1;
@@ -510,10 +514,12 @@ class EchoCanceller {
       // An output that holds more than expected is someone talking, unless the filter in use
       // is still finding the echo path: then the excess is echo.
       const finding = this.fresh < EC_FRESH_BLOCKS;
-      const talking = (bands >= EC_NEAR_BANDS ? above : surely) > EC_NEAR * expectedTotal;
+      const many = bands >= EC_NEAR_BANDS && above > EC_NEAR * expectedTotal;
+      const talking = many || surely > EC_NEAR * expectedTotal;
       this.nearFor = settled && !finding && talking ? this.nearFor + 1 : 0;
+      this.manyFor = settled && !finding && many ? this.manyFor + 1 : 0;
       if (finding) this.near = 0;
-      else if (this.nearFor >= EC_NEAR_AFTER) {
+      else if (this.manyFor >= EC_NEAR_AFTER || this.nearFor >= EC_NEAR_AFTER_FEW) {
         if (this.near === 0 && this.learned) this.opened++;
         this.near = EC_NEAR_BLOCKS;
       } else if (this.near > 0) this.near--;
@@ -530,6 +536,7 @@ class EchoCanceller {
     } else {
       this.near = 0;
       this.nearFor = 0;
+      this.manyFor = 0;
     }
     if (closed) {
       for (let k = 0; k < EC_BINS; k++) { re[k] *= EC_CLOSED; im[k] *= EC_CLOSED; }
