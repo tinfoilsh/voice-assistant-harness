@@ -472,6 +472,26 @@ func TestSessionWithoutSpeechEventsOrRepliesEnds(t *testing.T) {
 	h.awaitRunning(0)
 }
 
+func TestAudioAheadOfTheClockWaitsForIt(t *testing.T) {
+	const ahead = 200 * time.Millisecond
+	limits := worker.DefaultLimits
+	limits.Ahead = ahead
+	h := newHarnessWithin(t, 4, limits)
+	c := h.open(nil)
+	c.send(start(firstKey, byHand))
+	c.await(voice.ServerSessionCreated)
+	// A second of audio at once, and an event behind it whose answer shows
+	// when the worker took it up.
+	began := time.Now()
+	c.send(voice.ClientEvent{Type: voice.ClientAudioAppend, Audio: make([]byte, 2*voice.InputSampleRate)})
+	c.send(voice.ClientEvent{Type: voice.ClientAudioCommit})
+	c.await(voice.ServerAudioCommitted)
+	// The allowance grows back twice as fast as the clock.
+	if waited, want := time.Since(began), (time.Second-ahead)/2; waited < want {
+		t.Fatalf("the event after a second of audio was taken up after %v, want %v or more", waited, want)
+	}
+}
+
 func TestSessionEndsWhenItHasLastedAsLongAsItMay(t *testing.T) {
 	limits := worker.DefaultLimits
 	limits.Lifetime = 600 * time.Millisecond

@@ -43,6 +43,10 @@ const (
 	IdleLimit = 30 * time.Minute
 	// LifetimeLimit is how long a session may last.
 	LifetimeLimit = 12 * time.Hour
+	// AheadLimit is how much audio a session may send ahead of the clock,
+	// as a client does that sends a recording or what it kept while its
+	// connection stalled.
+	AheadLimit = 30 * time.Second
 	// maxCredentialBytes bounds a credential.
 	maxCredentialBytes = 4096
 	// AttestLimit is how long verifying the inference router may take.
@@ -75,10 +79,14 @@ type Limits struct {
 	Idle time.Duration
 	// Lifetime is how long a session may last.
 	Lifetime time.Duration
+	// Ahead is how much audio a session may send ahead of the clock. Past
+	// it the session's events wait for the clock, so that no session has
+	// more audio heard than a few microphones would send.
+	Ahead time.Duration
 }
 
 // DefaultLimits are the limits of a session in the enclave.
-var DefaultLimits = Limits{Authorize: AuthorizeLimit, Idle: IdleLimit, Lifetime: LifetimeLimit}
+var DefaultLimits = Limits{Authorize: AuthorizeLimit, Idle: IdleLimit, Lifetime: LifetimeLimit, Ahead: AheadLimit}
 
 // Services gives the model services as one caller uses them. credential
 // returns the caller's current Authorization header; accepted is called when
@@ -240,6 +248,7 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 	start.Stop()
 
 	go func() {
+		heard := newPace(limits.Ahead, time.Now())
 		for {
 			data, err := conn.Read(ctx)
 			if err != nil {
@@ -267,6 +276,16 @@ func Serve(ctx context.Context, front *link.Link, public []byte, services Servic
 				idle.Reset(limits.Idle)
 			}
 			session.Handle(event.ClientEvent)
+			if event.Type != voice.ClientAudioAppend {
+				continue
+			}
+			if wait := heard.take(lasting(event.Audio), time.Now()); wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+			}
 		}
 	}()
 	for {
