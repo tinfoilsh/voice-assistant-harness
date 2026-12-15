@@ -131,14 +131,14 @@ export class VoiceAssistant {
     this.player ??= await Player.create(
       {
         onStarted: (playing, played) => {
-          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.started", response_id: reply.id }));
+          this.onPlayback(playing, (reply) => ({ type: "playback.started", response_id: reply.id }));
           if (this.reply?.playing === playing) this.reply.audible = true;
           this.reportSpoken(playing, played);
         },
         onProgress: (playing, played) => this.reportSpoken(playing, played),
         onDrained: (playing, played) => {
           this.reportSpoken(playing, played);
-          this.onPlayback(playing, (reply) => ({ type: "output_audio_buffer.stopped", response_id: reply.id, audio_end_ms: milliseconds(played) }));
+          this.onPlayback(playing, (reply) => ({ type: "playback.stopped", response_id: reply.id, audio_end_ms: milliseconds(played) }));
         },
       },
       this.options.prebufferMs,
@@ -279,7 +279,7 @@ export class VoiceAssistant {
     const reply = this.reply;
     if (!reply || reply.playing !== playing || reply.stopped) return;
     const event = report(reply);
-    if (event.type === "output_audio_buffer.started" && !reply.done) this.setActivity("speaking");
+    if (event.type === "playback.started" && !reply.done) this.setActivity("speaking");
     this.connection.send(event);
   }
 
@@ -340,7 +340,7 @@ export class VoiceAssistant {
         this.player?.push(reply.playing, pcm);
         break;
       }
-      case "response.output_audio_segment.done":
+      case "response.output_audio_sentence.done":
         if (this.reply?.id === event.response_id) {
           this.reply.words.addSegment(event.item_id, event.text, event.audio_start_ms, event.audio_end_ms);
         }
@@ -353,17 +353,17 @@ export class VoiceAssistant {
         this.player?.end(reply.playing);
         break;
       }
-      case "output_audio_buffer.clear": {
+      case "playback.clear": {
         const reply = this.reply?.id === event.response_id ? this.reply : undefined;
         void (reply ? this.silence(reply) : Promise.resolve(0)).then((played) =>
-          this.connection.send({ type: "output_audio_buffer.cleared", response_id: event.response_id, audio_end_ms: milliseconds(played) }),
+          this.connection.send({ type: "playback.cleared", response_id: event.response_id, audio_end_ms: milliseconds(played) }),
         );
         break;
       }
-      case "output_audio_buffer.duck":
-      case "output_audio_buffer.restore": {
+      case "playback.duck":
+      case "playback.restore": {
         const reply = this.current(event.response_id);
-        if (reply?.playing !== undefined) this.player?.duck(reply.playing, event.type === "output_audio_buffer.duck");
+        if (reply?.playing !== undefined) this.player?.duck(reply.playing, event.type === "playback.duck");
         break;
       }
       case "response.function_call_arguments.done":

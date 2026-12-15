@@ -158,11 +158,11 @@ export type ClientEvent = { event_id?: string } & (
   | { type: "response.create"; response?: ResponseUpdate }
   | { type: "response.cancel"; response_id?: string }
   /** The first sample of a reply was played. */
-  | { type: "output_audio_buffer.started"; response_id: string }
+  | { type: "playback.started"; response_id: string }
   /** All of a reply's audio was played. */
-  | { type: "output_audio_buffer.stopped"; response_id: string; audio_end_ms?: number }
+  | { type: "playback.stopped"; response_id: string; audio_end_ms?: number }
   /** Playback was stopped where the harness asked, after this much audio. */
-  | { type: "output_audio_buffer.cleared"; response_id: string; audio_end_ms: number }
+  | { type: "playback.cleared"; response_id: string; audio_end_ms: number }
 );
 
 export interface ErrorDetail {
@@ -220,7 +220,8 @@ export interface Response {
 }
 
 export type ServerEvent =
-  | { type: "session.created"; session: Session }
+  /** `protocol_revision` rises with each change to what clients and the harness say to each other. */
+  | { type: "session.created"; protocol_revision: number; session: Session }
   | { type: "session.updated"; session: Session }
   /** Someone is talking; the times are places in the audio the client has sent. */
   | { type: "input_audio_buffer.speech_started"; item_id: string; audio_start_ms: number }
@@ -255,11 +256,11 @@ export type ServerEvent =
   // The events below are not in the Realtime API.
   /** A turn gets no reply. */
   | { type: "response.skipped"; item_id: string; reason: "not_addressed" | "turn_continued" | "not_an_interruption"; judgment?: Judgment }
-  /** Stop playing the reply now, and answer with `output_audio_buffer.cleared`. */
-  | { type: "output_audio_buffer.clear"; response_id: string }
+  /** Stop playing the reply now, and answer with `playback.cleared`. */
+  | { type: "playback.clear"; response_id: string }
   /** Play the reply lower while the words said over it are awaited, then at its own volume again. */
-  | { type: "output_audio_buffer.duck"; response_id: string }
-  | { type: "output_audio_buffer.restore"; response_id: string }
+  | { type: "playback.duck"; response_id: string }
+  | { type: "playback.restore"; response_id: string }
   /** A sentence of the reply, as it is in the item's transcript, and where its audio is in the reply's audio. */
-  | { type: "response.output_audio_segment.done"; response_id: string; item_id: string; text: string; audio_start_ms: number; audio_end_ms: number }
+  | { type: "response.output_audio_sentence.done"; response_id: string; item_id: string; text: string; audio_start_ms: number; audio_end_ms: number }
   | { type: "service.status"; service: "transcription" | "diarization"; state: "connecting" | "ready" | "error"; message?: string };

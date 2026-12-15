@@ -130,7 +130,7 @@ func (s *Session) Start(initial []byte) error {
 	}
 	s.settings = settings
 	s.listen(settings.Audio.Input.TurnDetection)
-	s.emit(ServerEvent{Type: ServerSessionCreated, Session: &settings})
+	s.emit(ServerEvent{Type: ServerSessionCreated, ProtocolRevision: ProtocolRevision, Session: &settings})
 	// The services are started once the session is announced: each reports
 	// its state to the client, which expects session.created first.
 	if settings.MultipleSpeakers {
@@ -191,7 +191,7 @@ func (s *Session) Handle(event ClientEvent) {
 		s.respond(event, returned)
 	case ClientResponseCancel:
 		s.cancel(event)
-	case ClientOutputStarted, ClientOutputStopped, ClientOutputCleared:
+	case ClientPlaybackStarted, ClientPlaybackStopped, ClientPlaybackCleared:
 		s.playback(event)
 	default:
 		s.fail(CodeInvalidEvent, "unknown event type", event.EventID)
@@ -646,7 +646,7 @@ func (s *Session) playback(event ClientEvent) {
 	}
 	played := r.played
 	switch event.Type {
-	case ClientOutputStarted:
+	case ClientPlaybackStarted:
 		if !r.playbackStarted {
 			r.playbackStarted, r.audible, r.audibleSince = true, true, time.Now()
 			r.markLocked("playback_started")
@@ -656,9 +656,9 @@ func (s *Session) playback(event ClientEvent) {
 	}
 	s.mu.Unlock()
 	switch event.Type {
-	case ClientOutputStopped:
+	case ClientPlaybackStopped:
 		r.drainOnce.Do(func() { close(r.drained) })
-	case ClientOutputCleared:
+	case ClientPlaybackCleared:
 		select {
 		case r.stopped <- played:
 		default:

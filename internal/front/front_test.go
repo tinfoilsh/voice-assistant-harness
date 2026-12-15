@@ -313,8 +313,8 @@ func (c *call) turn() []voice.Item {
 		c.t.Fatalf("audio event carries %d bytes: %v", len(audio), err)
 	}
 	c.await(voice.ServerAudioDone)
-	c.send(voice.ClientEvent{Type: voice.ClientOutputStarted, ResponseID: started})
-	c.send(voice.ClientEvent{Type: voice.ClientOutputStopped, ResponseID: started})
+	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStarted, ResponseID: started})
+	c.send(voice.ClientEvent{Type: voice.ClientPlaybackStopped, ResponseID: started})
 	heard = append(heard, *c.await(voice.ServerItemDone).Item)
 	if done := c.await(voice.ServerResponseDone).Response; done.Status != voice.StatusCompleted || done.Metrics.TextHeard != replyWords {
 		c.t.Fatalf("reply ended as %+v", done)

@@ -20,6 +20,10 @@ const (
 )
 
 // Events a client sends.
+// ProtocolRevision counts the changes to what clients and the harness say to
+// each other: it is raised with each of them.
+const ProtocolRevision = 1
+
 const (
 	ClientSessionUpdate = "session.update"
 	// Audio of the microphone, all of it: the session finds the speech.
@@ -36,9 +40,9 @@ const (
 	ClientResponseCancel = "response.cancel"
 	// The client's player reports where a reply's audio is: its first sample
 	// was played, all of it was, or it was stopped where the session asked.
-	ClientOutputStarted = "output_audio_buffer.started"
-	ClientOutputStopped = "output_audio_buffer.stopped"
-	ClientOutputCleared = "output_audio_buffer.cleared"
+	ClientPlaybackStarted = "playback.started"
+	ClientPlaybackStopped = "playback.stopped"
+	ClientPlaybackCleared = "playback.cleared"
 )
 
 // Events a session sends.
@@ -70,14 +74,14 @@ const (
 	// skipped; clear asks the client's player to stop; duck asks it to play
 	// a reply lower while the words said over it are awaited, and restore to
 	// bring it back; a service's status is the state of its connection; a
-	// segment is a sentence of a reply and where its audio is in the reply's
+	// sentence of a reply comes with where its audio is in the reply's
 	// audio, so that a client can show the words as they are spoken.
-	ServerResponseSkipped  = "response.skipped"
-	ServerAudioSegmentDone = "response.output_audio_segment.done"
-	ServerOutputClear      = "output_audio_buffer.clear"
-	ServerOutputDuck       = "output_audio_buffer.duck"
-	ServerOutputRestore    = "output_audio_buffer.restore"
-	ServerServiceStatus    = "service.status"
+	ServerResponseSkipped = "response.skipped"
+	ServerSentenceDone    = "response.output_audio_sentence.done"
+	ServerPlaybackClear   = "playback.clear"
+	ServerPlaybackDuck    = "playback.duck"
+	ServerPlaybackRestore = "playback.restore"
+	ServerServiceStatus   = "service.status"
 )
 
 // What a reply is made of: audio with its transcript, or text alone.
@@ -424,26 +428,29 @@ type ClientEvent struct {
 	ItemID string `json:"item_id,omitempty"`
 	// response.create: the settings of this reply alone, as a ResponseUpdate.
 	Response json.RawMessage `json:"response,omitempty"`
-	// The output_audio_buffer events name a reply and, once its audio is
-	// played or stopped, how much of it the caller heard.
+	// The playback events name a reply and, once its audio is played or
+	// stopped, how much of it the caller heard.
 	ResponseID string `json:"response_id,omitempty"`
 	AudioEndMS *int   `json:"audio_end_ms,omitempty"`
 }
 
 // ServerEvent is one message to a client. Each type sets the fields it needs.
 type ServerEvent struct {
-	Type       string    `json:"type"`
-	Session    *Settings `json:"session,omitempty"`
-	ItemID     string    `json:"item_id,omitempty"`
-	Item       *Item     `json:"item,omitempty"`
-	ResponseID string    `json:"response_id,omitempty"`
-	Response   *Response `json:"response,omitempty"`
+	Type string `json:"type"`
+	// session.created: ProtocolRevision, so that a client knows what the
+	// harness it reached can do.
+	ProtocolRevision int       `json:"protocol_revision,omitempty"`
+	Session          *Settings `json:"session,omitempty"`
+	ItemID           string    `json:"item_id,omitempty"`
+	Item             *Item     `json:"item,omitempty"`
+	ResponseID       string    `json:"response_id,omitempty"`
+	Response         *Response `json:"response,omitempty"`
 	// Delta is new words, or OutputSampleRate PCM in base64.
 	Delta      string `json:"delta,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
 	// response.output_text.done: all the words of a text reply's item.
-	// response.output_audio_segment.done: the words of the segment, as they
-	// are in the item's transcript.
+	// response.output_audio_sentence.done: the words of the sentence, as
+	// they are in the item's transcript.
 	Text string `json:"text,omitempty"`
 	// Speakers comes with a completed transcription.
 	Speakers []int `json:"speakers,omitempty"`

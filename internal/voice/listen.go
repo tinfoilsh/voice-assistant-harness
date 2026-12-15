@@ -287,7 +287,7 @@ func (s *Session) duck(r *reply) {
 	r.ducked = r.ducked || lower
 	s.mu.Unlock()
 	if lower {
-		s.emit(ServerEvent{Type: ServerOutputDuck, ResponseID: r.id})
+		s.emit(ServerEvent{Type: ServerPlaybackDuck, ResponseID: r.id})
 	}
 }
 
@@ -302,7 +302,7 @@ func (s *Session) restore(r *reply) {
 	r.ducked = r.ducked && !raise
 	s.mu.Unlock()
 	if raise {
-		s.emit(ServerEvent{Type: ServerOutputRestore, ResponseID: r.id})
+		s.emit(ServerEvent{Type: ServerPlaybackRestore, ResponseID: r.id})
 	}
 }
 

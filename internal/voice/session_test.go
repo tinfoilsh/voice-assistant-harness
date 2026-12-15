@@ -328,8 +328,8 @@ func (c *client) playAll(number int) *Response {
 	c.t.Helper()
 	response := c.next(ServerResponseCreated, number).Response.ID
 	c.wait(ServerAudioDone, 1, response)
-	c.send(ClientOutputStarted, ClientEvent{ResponseID: response})
-	c.send(ClientOutputStopped, ClientEvent{ResponseID: response})
+	c.send(ClientPlaybackStarted, ClientEvent{ResponseID: response})
+	c.send(ClientPlaybackStopped, ClientEvent{ResponseID: response})
 	return c.wait(ServerResponseDone, 1, response).Response
 }
 
@@ -339,8 +339,8 @@ func (c *client) stopAt(number, playedMS int) *Response {
 	c.t.Helper()
 	response := c.next(ServerResponseCreated, number).Response.ID
 	c.send(ClientResponseCancel, ClientEvent{ResponseID: response})
-	c.wait(ServerOutputClear, 1, response)
-	c.send(ClientOutputCleared, ClientEvent{ResponseID: response, AudioEndMS: &playedMS})
+	c.wait(ServerPlaybackClear, 1, response)
+	c.send(ClientPlaybackCleared, ClientEvent{ResponseID: response, AudioEndMS: &playedMS})
 	return c.wait(ServerResponseDone, 1, response).Response
 }
 
@@ -459,7 +459,7 @@ func TestEachSentenceTellsWhereItsAudioIs(t *testing.T) {
 	c.say(up, "How is the", "weather?")
 
 	done := c.playAll(1)
-	first, second := c.next(ServerAudioSegmentDone, 1), c.next(ServerAudioSegmentDone, 2)
+	first, second := c.next(ServerSentenceDone, 1), c.next(ServerSentenceDone, 2)
 	// At twice the speed a sentence's audio is half as long, and so is the
 	// pause after it: the places are in the audio the client plays. The
 	// second sentence starts where its words do, after the pause.
@@ -474,8 +474,8 @@ func TestEachSentenceTellsWhereItsAudioIs(t *testing.T) {
 	if item := done.Output[0].ID; first.ItemID != item || second.ItemID != item || first.ResponseID != done.ID {
 		t.Fatalf("segments of item %q and %q in reply %q, want item %q of %q", first.ItemID, second.ItemID, first.ResponseID, item, done.ID)
 	}
-	if c.count(ServerAudioSegmentDone) != 2 {
-		t.Fatalf("%d segments for two sentences", c.count(ServerAudioSegmentDone))
+	if c.count(ServerSentenceDone) != 2 {
+		t.Fatalf("%d segments for two sentences", c.count(ServerSentenceDone))
 	}
 }
 
@@ -740,7 +740,7 @@ func TestTextReplyThatIsStoppedKeepsWhatWasSent(t *testing.T) {
 	if output := done.Output; len(output) != 1 || output[0].Status != ItemIncomplete || output[0].Content[0] != want {
 		t.Fatalf("output %+v", output)
 	}
-	if c.count(ServerOutputClear) != 0 {
+	if c.count(ServerPlaybackClear) != 0 {
 		t.Fatalf("a text reply's playback was stopped: %v", c.types())
 	}
 }
