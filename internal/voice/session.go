@@ -133,8 +133,8 @@ func (s *Session) Start(initial []byte) error {
 	s.emit(ServerEvent{Type: ServerSessionCreated, ProtocolRevision: ProtocolRevision, Session: &settings})
 	// The services are started once the session is announced: each reports
 	// its state to the client, which expects session.created first.
-	if settings.MultipleSpeakers {
-		s.diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+	if told := settings.Audio.Input.Diarization; told != nil {
+		s.diarizer = s.up.Diarize(s.ctx, told.Model, s.diarizerState)
 	}
 	s.recognizer = s.up.Transcribe(s.ctx, settings.Audio.Input.Transcription.Model, s.partial, s.recognizerState)
 	return nil
@@ -243,9 +243,11 @@ func (s *Session) update(event ClientEvent) {
 	s.mu.Lock()
 	settings, err := s.settings.with(update)
 	var diarizer, closing Diarizer
-	if err == nil && settings.MultipleSpeakers != s.settings.MultipleSpeakers {
-		if closing = s.diarizer; settings.MultipleSpeakers {
-			diarizer = s.up.Diarize(s.ctx, s.diarizerState)
+	told, earlier := settings.Audio.Input.Diarization, s.settings.Audio.Input.Diarization
+	rehear := err == nil && ((told == nil) != (earlier == nil) || (told != nil && *told != *earlier))
+	if rehear {
+		if closing = s.diarizer; told != nil {
+			diarizer = s.up.Diarize(s.ctx, told.Model, s.diarizerState)
 		}
 	}
 	if err != nil {
@@ -253,7 +255,7 @@ func (s *Session) update(event ClientEvent) {
 		s.fail(CodeInvalidSettings, err.Error(), event.EventID)
 		return
 	}
-	if settings.MultipleSpeakers != s.settings.MultipleSpeakers {
+	if rehear {
 		s.diarizer = diarizer
 	}
 	reconnect := settings.Audio.Input.Transcription.Model != s.settings.Audio.Input.Transcription.Model
@@ -424,15 +426,14 @@ func (s *Session) finishTurn(t *turn) {
 		s.answerOpenTurn()
 		return
 	}
-	speakers := s.speakers(t)
+	s.awaitVoices(t)
 	segments := spokenSegments(t)
 	for index, part := range segments {
-		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1),
+		s.emit(ServerEvent{Type: ServerTranscriptSegment, ItemID: t.item, ID: t.item + "_" + strconv.Itoa(index+1), ContentIndex: new(int),
 			Text: part.Text, Speaker: part.Speaker, Start: &part.Start, End: &part.End})
 	}
-	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text, Speakers: speakers})
-	item := spokenItem(t.item, RoleUser, text, speakers)
-	item.Segments = segments
+	s.emit(ServerEvent{Type: ServerTranscriptCompleted, ItemID: t.item, Transcript: text})
+	item := spokenItem(t.item, RoleUser, text, segments)
 	s.mu.Lock()
 	respond := s.settings.Respond
 	s.mu.Unlock()
@@ -479,12 +480,11 @@ func (s *Session) addItem(item Item) {
 	s.emit(ServerEvent{Type: ServerItemDone, Item: &item})
 }
 
-// speakers returns who spoke in a turn, as far as the diarizer says within
-// speakerWait.
-func (s *Session) speakers(t *turn) []int {
+// awaitVoices takes in who spoke in each stretch of a turn, as far as the
+// diarizer says within speakerWait.
+func (s *Session) awaitVoices(t *turn) {
 	timeout := time.NewTimer(speakerWait)
 	defer timeout.Stop()
-	var stretches []Voices
 	for _, pending := range t.segments {
 		if pending.voices == nil {
 			continue
@@ -492,16 +492,14 @@ func (s *Session) speakers(t *turn) []int {
 		select {
 		case voices := <-pending.voices:
 			if voices.Err == nil {
-				stretches = append(stretches, voices)
 				pending.spoke = &voices
 			}
 		case <-timeout.C:
-			return heardSpeakers(stretches)
+			return
 		case <-s.ctx.Done():
-			return nil
+			return
 		}
 	}
-	return heardSpeakers(stretches)
 }
 
 // createItem adds an entry to the conversation: a typed turn, or an entry of
@@ -547,7 +545,10 @@ func (s *Session) createItem(event ClientEvent) {
 		return
 	}
 	added := *item
-	added.ID, added.Speakers, added.Segments = s.newItemID(), slices.Clone(item.Speakers), slices.Clone(item.Segments)
+	added.ID, added.Content = s.newItemID(), slices.Clone(item.Content)
+	for index := range added.Content {
+		added.Content[index].Segments = slices.Clone(added.Content[index].Segments)
+	}
 	// A reply that was cut off stays one in a conversation that is restored.
 	if added.Status != ItemIncomplete {
 		added.Status = ItemCompleted

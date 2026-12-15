@@ -83,7 +83,7 @@ func (u *stub) Decide(context.Context, voice.DecisionRequest) (map[string]float6
 	return nil, context.Canceled
 }
 
-func (u *stub) Diarize(context.Context, func(string, string)) voice.Diarizer { return nil }
+func (u *stub) Diarize(context.Context, string, func(string, string)) voice.Diarizer { return nil }
 
 func (u *stub) Warm(context.Context) {}
 

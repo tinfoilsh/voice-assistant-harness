@@ -217,10 +217,6 @@ type Settings struct {
 
 	// AssistantName is what people call the assistant.
 	AssistantName string `json:"assistant_name"`
-	// MultipleSpeakers tells the people who speak apart by their voices:
-	// each spoken turn names its speakers, numbered in the order they were
-	// first heard.
-	MultipleSpeakers bool `json:"multiple_speakers"`
 	// Respond is when a spoken turn is answered: always, only when it is
 	// meant for the assistant, or only on a response.create.
 	Respond string `json:"respond"`
@@ -258,6 +254,15 @@ type AudioInput struct {
 	// GainControl, when set, raises the audio of a quiet microphone before
 	// anything else hears it. Not in the Realtime API.
 	GainControl *GainControl `json:"gain_control"`
+	// Diarization, when set, tells the people who speak apart by their
+	// voices: a spoken turn comes in the parts that one speaker said each.
+	// Not in the Realtime API.
+	Diarization *Diarization `json:"diarization"`
+}
+
+// Diarization names the model that tells speakers apart.
+type Diarization struct {
+	Model string `json:"model"`
 }
 
 // GainControl is how quiet audio is raised: its Type is GainAuto.
@@ -321,7 +326,6 @@ type SettingsUpdate struct {
 	MaxOutputTokens  *int             `json:"max_output_tokens"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
-	MultipleSpeakers *bool            `json:"multiple_speakers"`
 	Respond          *string          `json:"respond"`
 	Interruptions    *string          `json:"interruptions"`
 }
@@ -343,6 +347,8 @@ type AudioInputUpdate struct {
 	TurnDetection json.RawMessage `json:"turn_detection"`
 	// GainControl replaces the whole setting; null switches it off.
 	GainControl json.RawMessage `json:"gain_control"`
+	// Diarization replaces the whole setting; null switches it off.
+	Diarization json.RawMessage `json:"diarization"`
 }
 
 type TranscriptionUpdate struct {
@@ -385,21 +391,17 @@ type Item struct {
 	Name      string  `json:"name,omitempty"`
 	Arguments string  `json:"arguments,omitempty"`
 	Output    *string `json:"output,omitempty"`
-	// Speakers is who spoke in a spoken turn, the one who spoke most first.
-	// The Realtime API has no such field.
-	Speakers []int `json:"speakers,omitempty"`
-	// Segments is a spoken turn as the parts that one speaker said each,
-	// when its speakers were told apart word by word. The Realtime API has
-	// no such field.
-	Segments []Segment `json:"segments,omitempty"`
 }
 
 // Segment is a part of a spoken turn that one speaker said: where two people
-// alternate it may be a single word. Speaker is 0 when the speaker is not
-// known. Start and End are where it is in the audio the client has sent, in
-// seconds; the recognizer gives no times, so they are estimates.
+// alternate it may be a single word. Speaker is the speaker's label, which
+// the language model reads before the words: "Speaker 1" for the first voice
+// the diarizer heard, a name when a client that knows it supplies the item,
+// and empty when the speaker is not known. Start and End are where the part
+// is in the audio the client has sent, in seconds; the recognizer gives no
+// times, so they are estimates.
 type Segment struct {
-	Speaker int     `json:"speaker,omitempty"`
+	Speaker string  `json:"speaker,omitempty"`
 	Text    string  `json:"text"`
 	Start   float64 `json:"start"`
 	End     float64 `json:"end"`
@@ -411,6 +413,9 @@ type Content struct {
 	Type       string `json:"type"`
 	Text       string `json:"text,omitempty"`
 	Transcript string `json:"transcript,omitempty"`
+	// Segments is a spoken turn's transcript as the parts that one speaker
+	// said each, when its speakers were told apart. Not in the Realtime API.
+	Segments []Segment `json:"segments,omitempty"`
 }
 
 // ClientEvent is one message from a client.
@@ -452,15 +457,15 @@ type ServerEvent struct {
 	// response.output_audio_sentence.done: the words of the sentence, as
 	// they are in the item's transcript.
 	Text string `json:"text,omitempty"`
-	// Speakers comes with a completed transcription.
-	Speakers []int `json:"speakers,omitempty"`
 	// conversation.item.input_audio_transcription.segment: a part of a
-	// spoken turn that one speaker said, with Text. ID names it, and Start
+	// spoken turn that one speaker said, with Text. ID names it,
+	// ContentIndex is the content part of the item it belongs to, and Start
 	// and End are where it is in the audio the client has sent, in seconds.
-	ID      string   `json:"id,omitempty"`
-	Speaker int      `json:"speaker,omitempty"`
-	Start   *float64 `json:"start,omitempty"`
-	End     *float64 `json:"end,omitempty"`
+	ID           string   `json:"id,omitempty"`
+	ContentIndex *int     `json:"content_index,omitempty"`
+	Speaker      string   `json:"speaker,omitempty"`
+	Start        *float64 `json:"start,omitempty"`
+	End          *float64 `json:"end,omitempty"`
 	// Where speech started and stopped in the audio the client has sent, or
 	// where a segment starts and ends in its reply's audio.
 	AudioStartMS *int `json:"audio_start_ms,omitempty"`

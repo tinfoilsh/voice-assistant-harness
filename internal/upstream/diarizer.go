@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	diarizationPath  = "/v1/audio/diarization"
-	diarizationModel = "nemotron-3-diarization"
+	diarizationPath = "/v1/audio/diarization"
 	// maxDiarizationEvent bounds one event from the diarizer.
 	maxDiarizationEvent = 1 << 20
 	// maxQueuedSpeech bounds the audio held for a diarizer that is slow or
@@ -52,6 +51,7 @@ const (
 // tells speakers apart worse after audio that is quieter than the room.
 type diarizer struct {
 	caller  *caller
+	model   string
 	state   func(string, string)
 	stop    context.CancelFunc
 	stopped chan struct{}
@@ -102,9 +102,9 @@ type diarizationEvent struct {
 	Error         json.RawMessage `json:"error"`
 }
 
-func (c *caller) Diarize(ctx context.Context, state func(string, string)) voice.Diarizer {
+func (c *caller) Diarize(ctx context.Context, model string, state func(string, string)) voice.Diarizer {
 	ctx, stop := context.WithCancel(ctx)
-	d := &diarizer{caller: c, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
+	d := &diarizer{caller: c, model: model, state: state, stop: stop, stopped: make(chan struct{}), wake: make(chan struct{}, 1)}
 	go d.run(ctx)
 	return d
 }
@@ -178,7 +178,7 @@ func (d *diarizer) run(ctx context.Context) {
 // connect serves one connection and returns why it ended.
 func (d *diarizer) connect(ctx context.Context, ready func()) string {
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
-	query := url.Values{"model": {diarizationModel}}
+	query := url.Values{"model": {d.model}}
 	conn, response, err := websocket.Dial(dialing, d.caller.service.base+diarizationPath+"?"+query.Encode(), &websocket.DialOptions{
 		HTTPClient: d.caller.service.client,
 		HTTPHeader: http.Header{"Authorization": {d.caller.credential()}},

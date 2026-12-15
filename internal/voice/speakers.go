@@ -1,9 +1,7 @@
 package voice
 
 import (
-	"cmp"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,10 +16,6 @@ const (
 	// speakerWait is how long a turn whose words are known waits for its
 	// speakers.
 	speakerWait = 400 * time.Millisecond
-	// A turn names a speaker who spoke for minSpeakerSeconds of it and for
-	// minSpeakerShare of the time of the one who spoke most.
-	minSpeakerSeconds = 0.3
-	minSpeakerShare   = 0.25
 
 	// The recognizer gives no times. It sends the first piece of a word
 	// wordStartLag after the word began, and the last wordEndLag after it
@@ -42,51 +36,14 @@ const (
 	sentenceEnds    = ".?!"
 
 	speakerInstructions = "The people near you are told apart by their voices. A line of a user message starts with who " +
-		"said it, such as \"Speaker 1:\", numbered in the order they first spoke. A number can be wrong, and a line " +
-		"without one could not be attributed. Never read these labels aloud."
+		"said it, such as \"Speaker 1:\": people whose names are not known are numbered in the order they first " +
+		"spoke. A label can be wrong, and a line without one could not be attributed. Never read these labels aloud."
 )
 
-// heardSpeakers returns who spoke in a turn, the one who spoke most first,
-// from how long each speaker spoke in its stretches.
-func heardSpeakers(stretches []Voices) []int {
-	var seconds []float64
-	for _, stretch := range stretches {
-		for speaker, spoken := range stretch.Seconds {
-			if speaker >= len(seconds) {
-				seconds = append(seconds, make([]float64, speaker+1-len(seconds))...)
-			}
-			seconds[speaker] += spoken
-		}
-	}
-	if len(seconds) == 0 {
-		return nil
-	}
-	least := max(minSpeakerSeconds, minSpeakerShare*slices.Max(seconds))
-	var speakers []int
-	for speaker, spoken := range seconds {
-		if spoken >= least {
-			speakers = append(speakers, speaker+1)
-		}
-	}
-	slices.SortStableFunc(speakers, func(a, b int) int { return cmp.Compare(seconds[b-1], seconds[a-1]) })
-	return speakers
-}
-
-// speakerLabel is what a line of the conversation starts with for its
-// speakers: "Speaker 2: " or "Speakers 2, 1 and 3: ".
-func speakerLabel(speakers []int) string {
-	switch len(speakers) {
-	case 0:
-		return ""
-	case 1:
-		return "Speaker " + strconv.Itoa(speakers[0]) + ": "
-	}
-	numbers := make([]string, len(speakers))
-	for index, speaker := range speakers {
-		numbers[index] = strconv.Itoa(speaker)
-	}
-	last := len(numbers) - 1
-	return "Speakers " + strings.Join(numbers[:last], ", ") + " and " + numbers[last] + ": "
+// speakerName is the label of a speaker the diarizer tells apart, counted
+// from 1 in the order they were first heard.
+func speakerName(speaker int) string {
+	return "Speaker " + strconv.Itoa(speaker)
 }
 
 // spokenWord is a word of a segment, where it is in the segment's audio in
@@ -240,13 +197,17 @@ func spokenSegments(t *turn) []Segment {
 			told = true
 		}
 		for _, word := range words {
+			speaker := ""
+			if word.speaker != 0 {
+				speaker = speakerName(word.speaker)
+			}
 			start, end := seconds(heard.from+word.start), seconds(heard.from+word.end)
-			if last := len(parts) - 1; last >= 0 && parts[last].Speaker == word.speaker {
+			if last := len(parts) - 1; last >= 0 && parts[last].Speaker == speaker {
 				parts[last].Text += wordSeparator + word.text
 				parts[last].End = end
 				continue
 			}
-			parts = append(parts, Segment{Speaker: word.speaker, Text: word.text, Start: start, End: end})
+			parts = append(parts, Segment{Speaker: speaker, Text: word.text, Start: start, End: end})
 		}
 	}
 	if !told {
@@ -261,17 +222,17 @@ func seconds(sample int) float64 {
 }
 
 // spokenLines is a spoken turn as the language model reads it when speakers
-// are told apart: a line for each part that one speaker said, or one line
-// for all its speakers when the turn has no such parts.
+// are told apart: a line for each part that one speaker said, which starts
+// with the speaker's label, or the turn's words alone when it has no parts.
 func spokenLines(item Item) string {
-	if len(item.Segments) == 0 {
-		return speakerLabel(item.Speakers) + item.text()
+	if len(item.Content) == 0 || len(item.Content[0].Segments) == 0 {
+		return item.text()
 	}
-	lines := make([]string, len(item.Segments))
-	for index, part := range item.Segments {
+	lines := make([]string, len(item.Content[0].Segments))
+	for index, part := range item.Content[0].Segments {
 		lines[index] = part.Text
-		if part.Speaker != 0 {
-			lines[index] = speakerLabel([]int{part.Speaker}) + part.Text
+		if part.Speaker != "" {
+			lines[index] = part.Speaker + ": " + part.Text
 		}
 	}
 	return strings.Join(lines, lineSeparator)

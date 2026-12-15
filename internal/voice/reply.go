@@ -352,7 +352,7 @@ func (s *Session) run(r *reply) {
 // tool before the reply is admitted.
 func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 	instructions := r.settings.Instructions
-	room, label := r.settings.Respond == RespondWhenAddressed, r.settings.MultipleSpeakers
+	room, label := r.settings.Respond == RespondWhenAddressed, r.settings.Audio.Input.Diarization != nil
 	if room {
 		unlabeled := roomUnlabeled
 		if label {

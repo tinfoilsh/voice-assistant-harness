@@ -18,6 +18,7 @@ const (
 	DefaultModel           = "deepseek-v4-1-flash"
 	DefaultReasoningEffort = "none"
 	DefaultTranscriber     = "voxtral-mini-4b-realtime"
+	DefaultDiarizer        = "nemotron-3-diarization"
 	DefaultSpeechModel     = "qwen3-tts"
 	DefaultSpeed           = 1.0
 	// DefaultMaxOutputTokens bounds a reply unless the client says, and
@@ -242,6 +243,13 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 		}
 		c.Audio.Input.GainControl = control
 	}
+	if len(input.Diarization) > 0 {
+		diarization, err := diarization(input.Diarization)
+		if err != nil {
+			return c, err
+		}
+		c.Audio.Input.Diarization = diarization
+	}
 	if u.OutputModalities != nil {
 		modalities := *u.OutputModalities
 		if len(modalities) != 1 || (modalities[0] != ModalityAudio && modalities[0] != ModalityText) {
@@ -254,9 +262,6 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 			return c, fmt.Errorf("max_output_tokens must be from 1 to %d", maxOutputTokens)
 		}
 		c.MaxOutputTokens = *u.MaxOutputTokens
-	}
-	if u.MultipleSpeakers != nil {
-		c.MultipleSpeakers = *u.MultipleSpeakers
 	}
 	for _, choice := range []struct {
 		field string
@@ -305,6 +310,21 @@ func gainControl(raw json.RawMessage) (*GainControl, error) {
 		return nil, fmt.Errorf("audio.input.gain_control must be null or an object of the type %s", GainAuto)
 	}
 	return &control, nil
+}
+
+// diarization reads a diarization setting: null, or an object that may name
+// the model.
+func diarization(raw json.RawMessage) (*Diarization, error) {
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return nil, nil
+	}
+	chosen := Diarization{Model: DefaultDiarizer}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&chosen) != nil || chosen.Model == "" || len(chosen.Model) > maxNameBytes || !utf8.ValidString(chosen.Model) {
+		return nil, fmt.Errorf("audio.input.diarization must be null or an object with a model's name of at most %d bytes", maxNameBytes)
+	}
+	return &chosen, nil
 }
 
 // turnDetection reads a turn_detection setting: null, or one of the two
@@ -404,6 +424,25 @@ func among(values []string) string {
 	return strings.Join(values[:last], ", ") + " or " + values[last]
 }
 
+// validSegments reports why the parts by speaker that a client gives with a
+// message are refused: they label the words of its transcript and add none.
+func validSegments(content Content) error {
+	if len(content.Segments) == 0 {
+		return nil
+	}
+	var said []string
+	for _, part := range content.Segments {
+		if len(part.Speaker) > maxNameBytes || !utf8.ValidString(part.Speaker) || strings.ContainsAny(part.Speaker, "\r\n") {
+			return fmt.Errorf("a segment's speaker must be a label of at most %d bytes on one line", maxNameBytes)
+		}
+		said = append(said, strings.Fields(part.Text)...)
+	}
+	if content.Type != ContentInputAudio || !slices.Equal(said, strings.Fields(content.Transcript)) {
+		return errors.New("segments must hold the words of a spoken turn's transcript, in order")
+	}
+	return nil
+}
+
 // validItem reports why an item a client supplies is refused.
 func validItem(item *Item) error {
 	if item == nil {
@@ -416,6 +455,9 @@ func validItem(item *Item) error {
 		}
 		if len(item.Content) != 1 || item.text() == "" {
 			return errors.New("a message must have one content part with its words")
+		}
+		if err := validSegments(item.Content[0]); err != nil {
+			return err
 		}
 	case ItemFunctionCall:
 		if item.CallID == "" || item.Name == "" {
