@@ -25,7 +25,7 @@ const (
 	// maxOutputTokens is the most it may say.
 	DefaultMaxOutputTokens = 1024
 	maxOutputTokens        = 4096
-	DefaultAssistantName   = "Tin"
+	DefaultAssistantName   = "Tinfoil"
 	DefaultInstructions    = "You are a helpful voice assistant in a spoken conversation. Your words are converted to speech, " +
 		"so answer in plain spoken language without Markdown, lists, emoji, or symbols. Keep answers to one " +
 		"to three short sentences unless the user asks for more. The user's words come from speech " +

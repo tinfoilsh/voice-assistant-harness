@@ -63,7 +63,7 @@ Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The
 | `audio.input.gain_control` | `null` | `{type: "auto"}` raises the audio of a quiet microphone before anything hears it: one gain for the session, of at most 24 dB, found from how loud the sound in the audio is. For a microphone far from the people who speak, or a client that sends audio without a gain control of its own |
 | `audio.input.diarization` | `null` | `{}`, or `{model}` to name another diarization model of the router, tells the people who speak apart by voice: a spoken turn comes in the parts that one speaker said each, labelled "Speaker 1", "Speaker 2" in the order they were first heard, and the model reads a line for each |
 | `audio.output.model`, `.voice`, `.speed` | `qwen3-tts`, its first voice, `1` | The voice and how fast it speaks |
-| `assistant_name` | `Tin` | What people call the assistant |
+| `assistant_name` | `Tinfoil` | What people call the assistant |
 | `respond` | `always` | Which spoken turns are answered: `always`, `when_addressed` (only turns meant for the assistant, for several people in a room), or `on_request` (only on `response.create`) |
 | `interruptions` | `any_speech` | What stops a reply that is being played: `any_sound` is any sound the detector takes for a voice, `any_speech` any recognized word, `intentional` only words meant for the assistant, and `off` nothing, the microphone being ignored until the reply ends (for speakers without echo cancellation) |
 
