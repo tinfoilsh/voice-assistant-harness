@@ -55,7 +55,9 @@ const (
 	// endSilence is the silence that ends a turn.
 	endSilence    = 640 * time.Millisecond
 	maxEndSilence = 5 * time.Second
-	maxPadding    = 2 * time.Second
+	// maxWait is the most silence a turn judged from its words is given.
+	maxWait    = 30 * time.Second
+	maxPadding = 2 * time.Second
 )
 
 // eagerness is, for a turn whose end is judged from its words, the silence
@@ -301,7 +303,7 @@ func turnDetection(raw json.RawMessage) (*TurnDetection, error) {
 	switch detection.Type {
 	case TurnSemantic:
 		if detection.Threshold != 0 || detection.PrefixPaddingMS != 0 || detection.SilenceDurationMS != 0 {
-			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes eagerness and question only", TurnSemantic)
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes eagerness, question, max_hold_ms and max_pause_ms only", TurnSemantic)
 		}
 		if detection.Eagerness == "" {
 			detection.Eagerness = EagernessAuto
@@ -317,9 +319,27 @@ func turnDetection(raw json.RawMessage) (*TurnDetection, error) {
 		if len(detection.Question) > maxQuestionBytes || !utf8.ValidString(detection.Question) {
 			return nil, fmt.Errorf("audio.input.turn_detection.question must be text of at most %d bytes", maxQuestionBytes)
 		}
+		if detection.MaxHoldMS != 0 || detection.MaxPauseMS != 0 {
+			if detection.Eagerness != EagernessLow {
+				return nil, fmt.Errorf("audio.input.turn_detection.max_hold_ms and max_pause_ms need the eagerness %s", EagernessLow)
+			}
+			low := eagerness[EagernessLow]
+			hold := low.hold
+			if detection.MaxHoldMS != 0 {
+				hold = time.Duration(detection.MaxHoldMS) * time.Millisecond
+				if hold < low.hold || hold > maxWait {
+					return nil, fmt.Errorf("audio.input.turn_detection.max_hold_ms must be from %d to %d",
+						low.hold.Milliseconds(), maxWait.Milliseconds())
+				}
+			}
+			if pause := time.Duration(detection.MaxPauseMS) * time.Millisecond; detection.MaxPauseMS != 0 && (pause < low.pause || pause > hold) {
+				return nil, fmt.Errorf("audio.input.turn_detection.max_pause_ms must be from %d to %d",
+					low.pause.Milliseconds(), hold.Milliseconds())
+			}
+		}
 	case TurnSilence:
-		if detection.Eagerness != "" || detection.Question != "" {
-			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes no eagerness and no question", TurnSilence)
+		if detection.Eagerness != "" || detection.Question != "" || detection.MaxHoldMS != 0 || detection.MaxPauseMS != 0 {
+			return nil, fmt.Errorf("audio.input.turn_detection of the type %s takes no eagerness, no question, no max_hold_ms and no max_pause_ms", TurnSilence)
 		}
 		if detection.Threshold == 0 {
 			detection.Threshold = startThreshold

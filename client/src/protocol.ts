@@ -22,10 +22,19 @@ export interface AudioFormat {
  * reply. `question`, with `low`, is the application's own wording of what
  * the decision model is asked then, about the latest line of the
  * conversation, which it reads marked `>>>`: yes when a reply should come at
- * once. With `server_vad` silence alone decides.
+ * once. `max_hold_ms` and `max_pause_ms`, with `low`, let the decision
+ * model's certainty stretch the waits up to these: for a turn that breaks off
+ * (from 6 s, at most 30 s), and for a finished one whose speaker may go on
+ * (from 3 s, at most `max_hold_ms`). With `server_vad` silence alone decides.
  */
 export type TurnDetection =
-  | { type: "semantic_vad"; eagerness?: "low" | "medium" | "high" | "auto"; question?: string }
+  | {
+      type: "semantic_vad";
+      eagerness?: "low" | "medium" | "high" | "auto";
+      question?: string;
+      max_hold_ms?: number;
+      max_pause_ms?: number;
+    }
   | { type: "server_vad"; threshold?: number; prefix_padding_ms?: number; silence_duration_ms?: number };
 
 /** A function the model may call: the client runs it and returns its result. */
@@ -145,7 +154,8 @@ export interface ErrorDetail {
  * likely the turn was meant for the assistant, how likely it was finished,
  * how likely its speaker was waiting for a reply, and how likely it was
  * meant to stop the reply it was said over. `held`: the reply waited for the
- * turn to go on. Not in the Realtime API.
+ * turn to go on, `wait_ms` how long after the silence that ended it. Not in
+ * the Realtime API.
  */
 export interface Judgment {
   addressed?: number;
@@ -153,6 +163,7 @@ export interface Judgment {
   invited?: number;
   interruption?: number;
   held?: boolean;
+  wait_ms?: number;
   note?: string;
 }
 

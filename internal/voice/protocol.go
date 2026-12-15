@@ -272,7 +272,14 @@ type TurnDetection struct {
 	// what the decision model is asked about a finished turn: yes, and the
 	// reply comes at once; no, and the speaker is given time to go on. Not
 	// in the Realtime API.
-	Question          string  `json:"question,omitempty"`
+	Question string `json:"question,omitempty"`
+	// MaxHoldMS and MaxPauseMS, with the low eagerness, let the decision
+	// model's certainty stretch the waits: a turn that does not sound
+	// finished is given up to MaxHoldMS of silence to go on, and a finished
+	// one whose speaker is not waiting for a reply up to MaxPauseMS, the
+	// longer the surer the model is. Not in the Realtime API.
+	MaxHoldMS         int     `json:"max_hold_ms,omitempty"`
+	MaxPauseMS        int     `json:"max_pause_ms,omitempty"`
 	Threshold         float64 `json:"threshold,omitempty"`
 	PrefixPaddingMS   int     `json:"prefix_padding_ms,omitempty"`
 	SilenceDurationMS int     `json:"silence_duration_ms,omitempty"`
@@ -460,13 +467,15 @@ type StatusDetails struct {
 // was asked: how likely the turn was meant for the assistant, how likely it
 // was finished, how likely its speaker was waiting for a reply, and how
 // likely it was meant to stop the reply it was said over. Held is set when
-// the reply waited for the turn to go on.
+// the reply waited for the turn to go on, and WaitMS is how long it waited
+// after the silence that ended the turn.
 type Judgment struct {
 	Addressed    *float64 `json:"addressed,omitempty"`
 	Complete     *float64 `json:"complete,omitempty"`
 	Invited      *float64 `json:"invited,omitempty"`
 	Interruption *float64 `json:"interruption,omitempty"`
 	Held         bool     `json:"held,omitempty"`
+	WaitMS       int      `json:"wait_ms,omitempty"`
 	Note         string   `json:"note,omitempty"`
 }
 

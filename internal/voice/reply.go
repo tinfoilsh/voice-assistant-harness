@@ -84,12 +84,15 @@ type reply struct {
 	invited string
 	// hold is how much longer a turn that does not sound finished is given
 	// to go on, and pause how much longer one whose speaker is not waiting
-	// for a reply.
-	hold   time.Duration
-	pause  time.Duration
-	began  time.Time
-	ctx    context.Context
-	cancel context.CancelFunc
+	// for a reply. maxHold and maxPause are what they grow to when the
+	// decision model is sure; without the settings they are the same.
+	hold     time.Duration
+	pause    time.Duration
+	maxHold  time.Duration
+	maxPause time.Duration
+	began    time.Time
+	ctx      context.Context
+	cancel   context.CancelFunc
 	// finished closes once nothing works on the reply any more.
 	finished  chan struct{}
 	drained   chan struct{}
@@ -222,6 +225,13 @@ func (s *Session) startReply(item *Item, spoken bool, own *Settings) {
 		r.askComplete = true
 		r.hold = silence.hold - silence.end
 		r.pause = silence.pause - silence.end
+		r.maxHold, r.maxPause = r.hold, r.pause
+		if detection.MaxHoldMS != 0 {
+			r.maxHold = time.Duration(detection.MaxHoldMS)*time.Millisecond - silence.end
+		}
+		if detection.MaxPauseMS != 0 {
+			r.maxPause = time.Duration(detection.MaxPauseMS)*time.Millisecond - silence.end
+		}
 		r.askInvited = r.pause > 0
 		r.invited = detection.Question
 		if r.invited == "" {
