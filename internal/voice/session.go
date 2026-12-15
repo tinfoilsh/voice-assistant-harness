@@ -259,6 +259,10 @@ func (s *Session) update(event ClientEvent) {
 	reconnect := settings.Audio.Input.Transcription.Model != s.settings.Audio.Input.Transcription.Model
 	detection, before := settings.Audio.Input.TurnDetection, s.settings.Audio.Input.TurnDetection
 	relisten := (detection == nil) != (before == nil) || (detection != nil && *detection != *before)
+	if (settings.Audio.Input.GainControl == nil) != (s.settings.Audio.Input.GainControl == nil) {
+		// A gain control that is switched on starts from the audio as it is.
+		s.ear.level = leveler{}
+	}
 	s.settings = settings
 	var previous Transcriber
 	if reconnect {

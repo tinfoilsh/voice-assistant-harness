@@ -27,6 +27,8 @@ const (
 type ear struct {
 	detector vad.Detector
 	points   endpointer
+	// level raises quiet audio when the settings ask for it.
+	level leveler
 	// rest holds audio short of a window, fill bytes of it.
 	rest [windowBytes]byte
 	fill int
@@ -79,9 +81,12 @@ func (s *Session) append(event ClientEvent) {
 	s.hearing.Lock()
 	defer s.hearing.Unlock()
 	s.mu.Lock()
-	detection := s.settings.Audio.Input.TurnDetection
+	detection, raise := s.settings.Audio.Input.TurnDetection, s.settings.Audio.Input.GainControl != nil
 	s.mu.Unlock()
 	hear := &s.ear
+	if raise {
+		hear.level.apply(pcm)
+	}
 	if detection == nil {
 		hear.from = hear.position*windowBytes/2 + hear.taken
 		hear.taken += len(pcm) / 2
