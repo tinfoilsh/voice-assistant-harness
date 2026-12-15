@@ -96,6 +96,9 @@ const replies = new Map<string, ReplyView>();
 /** `?echo=own`: this page cancels echo itself. An assistant is made for one or the other, so the choice reloads the page. */
 const ECHO_PARAMETER = "echo";
 const OWN_ECHO = new URLSearchParams(location.search).get(ECHO_PARAMETER) === "own";
+/** `?loudness=2`: replies are played with that gain. */
+const LOUDNESS_PARAMETER = "loudness";
+const LOUDNESS = Number(new URLSearchParams(location.search).get(LOUDNESS_PARAMETER)) || 1;
 const va = {
   /** What the page's echo canceller last told of its work. */
   echo: undefined as EchoReadings | undefined,
@@ -510,6 +513,7 @@ async function connect() {
       },
       onLevel: (rms) => ($("meter-bar").style.width = `${Math.min(100, Math.round(Math.sqrt(rms) * 180))}%`),
       echoCancellation: OWN_ECHO ? "own" : "browser",
+      loudness: LOUDNESS,
       onEcho: showEcho,
       onMicrophoneEnded: () => {
         showMicrophone(false);

@@ -30,6 +30,8 @@ A reply's words arrive ahead of its audio. `onSpoken` is called with the words t
 
 The browser keeps the assistant's own voice out of the microphone unless told otherwise. Some devices, an iPhone among them, then play everything through their telephone path. With `echoCancellation: "own"` the client opens the microphone as it is and cancels the echo in the page; `onEcho` tells about once a second whether it has learned the echo and how much it removes.
 
+`loudness` is the gain replies are played with, for a loudspeaker that is too quiet at its loudest; above 1 a limiter keeps the peaks under full scale. The assistant's own voice then comes back louder to the microphone too.
+
 `assistant.analyser("microphone")` and `assistant.analyser("playback")` give an `AnalyserNode` of what the microphone sends and of what is played, for a page that shows the two voices.
 
 `VoiceConnection`, `Capture` and `Player` are exported for a page that wants only some of the parts, and [src/protocol.ts](src/protocol.ts) types every event.

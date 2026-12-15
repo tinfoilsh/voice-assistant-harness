@@ -25,6 +25,12 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
   /** Audio buffered before a reply starts playing. */
   prebufferMs?: number;
   /**
+   * The gain replies are played with, 1 unless set. Above 1 a limiter keeps
+   * the peaks under full scale: for a loudspeaker that is too quiet at its
+   * loudest.
+   */
+  loudness?: number;
+  /**
    * Who keeps the assistant's own voice out of the microphone. `"browser"`,
    * the default, leaves it to the browser; some devices then play everything
    * through their telephone path. `"own"` opens the microphone as it is and
@@ -137,6 +143,7 @@ export class VoiceAssistant {
       },
       this.options.prebufferMs,
       this.options.echoCancellation !== "own",
+      this.options.loudness,
     );
     // Not awaited: the browser leaves the request pending until the page was clicked.
     void this.player.context.resume().catch(() => {});
