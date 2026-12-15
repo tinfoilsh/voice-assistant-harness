@@ -1412,6 +1412,30 @@ func TestAWordTakesTheVoiceNearestToItWhenNoneIsHeardInIt(t *testing.T) {
 	}
 }
 
+func TestASentenceGoesToTheSpeakerWhoHasMostOfIt(t *testing.T) {
+	said := func(sentence string, speakers ...int) []spokenWord {
+		var words []spokenWord
+		for index, text := range strings.Fields(sentence) {
+			words = append(words, spokenWord{text: text, speaker: speakers[index]})
+		}
+		return words
+	}
+	// A word at the edge of a sentence was placed with the other speaker's
+	// voice, and one in its middle could not be attributed: the sentence is
+	// the first speaker's, who has five of its seven words. In the next one
+	// two words of three are too few, and in the last, which ends with the
+	// segment, nobody has more than one: both stay as they were heard.
+	words := slices.Concat(said("Shall we start the meeting right now?", 2, 1, 1, 0, 1, 1, 1), said("Yes, go on.", 2, 2, 1), said("Fine. Me too then", 1, 2, 1, 0))
+	bySentence(words)
+	var speakers []int
+	for _, word := range words {
+		speakers = append(speakers, word.speaker)
+	}
+	if want := []int{1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 2, 1, 0}; !slices.Equal(speakers, want) {
+		t.Fatalf("the words went to %v, want %v", speakers, want)
+	}
+}
+
 func TestATurnWaitsOnlyBrieflyForItsSpeakers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := &stubUpstream{turns: []stubTurn{{text: "Hello."}}, voices: []Voices{}}

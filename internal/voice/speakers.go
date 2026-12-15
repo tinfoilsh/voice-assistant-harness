@@ -34,6 +34,12 @@ const (
 	// be heard to count as its speaker when nobody is heard in it.
 	minWordSpan = 200 * time.Millisecond
 	voiceReach  = time.Second
+	// A change of speaker is likelier between sentences than inside one: a
+	// sentence of at most longestSentence words goes whole to a speaker who
+	// has sentenceShare of them.
+	sentenceShare   = 0.7
+	longestSentence = 40
+	sentenceEnds    = ".?!"
 
 	speakerInstructions = "The people near you are told apart by their voices. A line of a user message starts with who " +
 		"said it, such as \"Speaker 1:\", numbered in the order they first spoke. A number can be wrong, and a line " +
@@ -155,6 +161,38 @@ func attribute(words []spokenWord, voices Voices) {
 	}
 }
 
+// bySentence gives each sentence of a segment's words to the speaker who has
+// most of it, when that is at least sentenceShare of a sentence that is not
+// longer than longestSentence. A sentence ends with a word that ends in one
+// of sentenceEnds, and with the segment.
+func bySentence(words []spokenWord) {
+	begins := 0
+	for index, word := range words {
+		if index < len(words)-1 && !strings.ContainsAny(word.text[len(word.text)-1:], sentenceEnds) {
+			continue
+		}
+		sentence := words[begins : index+1]
+		begins = index + 1
+		if len(sentence) > longestSentence {
+			continue
+		}
+		counts := map[int]int{}
+		most := 0
+		for _, said := range sentence {
+			counts[said.speaker]++
+			if said.speaker != 0 && counts[said.speaker] > counts[most] {
+				most = said.speaker
+			}
+		}
+		if most == 0 || float64(counts[most]) < sentenceShare*float64(len(sentence)) {
+			continue
+		}
+		for at := range sentence {
+			sentence[at].speaker = most
+		}
+	}
+}
+
 // heardIn returns who is heard in most of the frames from one to another,
 // counted from 1, else who is heard nearest to them within voiceReach, else 0.
 func heardIn(frames []int8, from, to int) int {
@@ -198,6 +236,7 @@ func spokenSegments(t *turn) []Segment {
 		words := heard.words()
 		if heard.spoke != nil && len(heard.spoke.Frames) > 0 {
 			attribute(words, *heard.spoke)
+			bySentence(words)
 			told = true
 		}
 		for _, word := range words {
