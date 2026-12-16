@@ -28,6 +28,20 @@ const MAX_BUFFERED_BYTES = 4 << 20;
  * send long instructions.
  */
 const LATE_INSTRUCTIONS_CHARS = 16 << 10;
+/** How long a session may take to open. */
+const OPEN_MS = 30_000;
+/** The most bytes of one event, as the harness bounds the events it takes. */
+const MAX_EVENT_BYTES = 8 << 20;
+/**
+ * Why a connection closed, by the WebSocket close code the harness gives.
+ * The reason sent in words is not shown: whatever carries the connection can
+ * write it.
+ */
+const CLOSED = new Map([
+  [1008, "the harness refused the handshake"],
+  [1013, "the harness is running as many sessions as it can"],
+]);
+const CLOSED_OTHERWISE = "the connection to the harness closed";
 
 /** The id and format of the session key in the enclave's verified attestation. */
 export const SESSION_KEY_ID = "voice-session";
@@ -56,7 +70,7 @@ export interface Socket {
   readonly bufferedAmount: number;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
-  onclose: ((event: { reason?: string }) => void) | null;
+  onclose: ((event: { code?: number }) => void) | null;
   send(data: Uint8Array): void;
   close(): void;
 }
@@ -119,8 +133,12 @@ export class VoiceConnection {
       opened = true;
       this.wake?.();
     };
-    socket.onmessage = ({ data }) => this.receive(new Uint8Array(data as ArrayBuffer));
-    socket.onclose = ({ reason }) => this.end(new Error(reason || "the connection to the harness closed"));
+    socket.onmessage = ({ data }) => {
+      if (data instanceof ArrayBuffer) this.receive(new Uint8Array(data));
+      else this.end(new Error("the harness sent a message that is not sealed"));
+    };
+    socket.onclose = ({ code }) => this.end(new Error(CLOSED.get(code ?? 0) ?? CLOSED_OTHERWISE));
+    const deadline = setTimeout(() => this.end(new Error("the session took too long to open")), OPEN_MS);
     try {
       await this.until(() => opened || undefined);
       const handshake = Handshake.initiator({
@@ -151,6 +169,8 @@ export class VoiceConnection {
       this.closed = true;
       socket.close();
       throw error;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 
@@ -194,7 +214,7 @@ export class VoiceConnection {
   /** Seals one event into as many messages as it needs. */
   private write(event: ClientEvent): void {
     const socket = this.socket;
-    if (!socket || !this.transport || socket.readyState !== OPEN) throw new Error("the connection to the harness closed");
+    if (!socket || !this.transport || socket.readyState !== OPEN) throw new Error(CLOSED_OTHERWISE);
     if (socket.bufferedAmount > MAX_BUFFERED_BYTES) throw new Error("the network stopped taking the session's events");
     const text = encoder.encode(JSON.stringify(event));
     const data = new Uint8Array(Math.ceil(text.length / PAD_BYTES) * PAD_BYTES).fill(PAD_BYTE);
@@ -236,8 +256,10 @@ export class VoiceConnection {
       throw new Error("the harness sent a malformed message");
     }
     this.parts.push(frame.subarray(1));
+    const bytes = this.parts.reduce((total, part) => total + part.length, 0);
+    if (bytes > MAX_EVENT_BYTES) throw new Error("the harness sent an event that is too long");
     if (frame[0] !== FRAME_LAST) return undefined;
-    const whole = new Uint8Array(this.parts.reduce((total, part) => total + part.length, 0));
+    const whole = new Uint8Array(bytes);
     let at = 0;
     for (const part of this.parts) {
       whole.set(part, at);

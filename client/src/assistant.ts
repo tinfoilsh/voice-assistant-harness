@@ -124,8 +124,14 @@ export class VoiceAssistant {
   static async create(options: AssistantOptions): Promise<VoiceAssistant> {
     const assistant = new VoiceAssistant(options);
     assistant.session = await assistant.connection.open();
-    for (const item of options.items ?? []) assistant.connection.send({ type: "conversation.item.create", item });
-    await assistant.unlockAudio();
+    try {
+      for (const item of options.items ?? []) assistant.connection.send({ type: "conversation.item.create", item });
+      await assistant.unlockAudio();
+    } catch (error) {
+      // The page gets no assistant to close, so the session ends here.
+      await assistant.close();
+      throw error;
+    }
     return assistant;
   }
 
