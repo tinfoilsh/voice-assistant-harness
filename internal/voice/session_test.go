@@ -846,6 +846,34 @@ func TestAResponseTakesSettingsOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestMetadataGoesWithEachReplyAsItIs(t *testing.T) {
+	up := &stubUpstream{turns: []stubTurn{{text: "One."}, {text: "Two."}, {text: "Three."}}}
+	c := newClient(t, up, `{"output_modalities":["text"],"metadata":{"thread": "t1", "local": true}}`)
+	const own = `{"thread":"t1","local":true}`
+	if created := c.next(ServerSessionCreated, 1).Session; string(created.Metadata) != own {
+		t.Fatalf("the session opened with the metadata %s", created.Metadata)
+	}
+	c.typed("One")
+	c.next(ServerResponseDone, 1)
+	// A reply may have metadata of its own, and the session keeps its own.
+	c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemMessage, Role: RoleUser, Content: []Content{{Type: ContentInputText, Text: "Two"}}}})
+	c.send(ClientResponseCreate, ClientEvent{Response: json.RawMessage(`{"metadata":{"thread":"t2"}}`)})
+	c.next(ServerResponseDone, 2)
+	// An empty object is no metadata.
+	c.update(`{"metadata":{}}`)
+	if updated := c.next(ServerSessionUpdated, 1).Session; updated.Metadata != nil {
+		t.Fatalf("an empty object left the metadata %s", updated.Metadata)
+	}
+	c.typed("Three")
+	c.next(ServerResponseDone, 3)
+	want := []string{own, `{"thread":"t2"}`, ""}
+	for index, request := range up.requests {
+		if string(request.Metadata) != want[index] {
+			t.Fatalf("reply %d was asked for with the metadata %q, want %q", index+1, request.Metadata, want[index])
+		}
+	}
+}
+
 func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 	up := &stubUpstream{turns: []stubTurn{{text: "Spoken by the other voice."}}}
 	c := newClient(t, up, "")
@@ -864,6 +892,8 @@ func TestSettingsAreCheckedAndApplyToTheNextReply(t *testing.T) {
 		"output_modalities":   `{"output_modalities":["audio","text"]}`,
 		"max_output_tokens":   `{"max_output_tokens":4097}`,
 		"gain_control":        `{"audio":{"input":{"gain_control":{"type":"loud"}}}}`,
+		"metadata":            `{"metadata":["thread"]}`,
+		"metadata ":           `{"metadata":{"thread":"` + strings.Repeat("a", maxMetadataBytes) + `"}}`,
 	} {
 		before := c.count(ServerError)
 		c.update(settings)

@@ -40,10 +40,15 @@ const (
 	padByte  = ' '
 )
 
-// Service is the inference router.
+// Service is the inference router, and the enclave's own service for replies
+// when it has one.
 type Service struct {
 	base   string
 	client *http.Client
+	// responder is the address replies are asked of in place of the
+	// router's language model, and beside the client that reaches it.
+	responder string
+	beside    *http.Client
 }
 
 // Attest verifies the router enclave at host and returns a service whose
@@ -60,6 +65,16 @@ func Attest(ctx context.Context, host string) (*Service, error) {
 // local development.
 func Unverified(base string, client *http.Client) *Service {
 	return &Service{base: strings.TrimRight(base, "/"), client: unredirected(client)}
+}
+
+// WithResponder returns the service with replies asked of the chat
+// completions service at address. It belongs to the same enclave as the
+// harness, whose measured configuration names it, and is reached without an
+// attestation of its own.
+func (s *Service) WithResponder(address string) *Service {
+	with := *s
+	with.responder, with.beside = address, unredirected(&http.Client{})
+	return &with
 }
 
 // unredirected returns client as one that follows no redirect: a request
@@ -125,16 +140,21 @@ func padded(body []byte) []byte {
 	return append(slices.Clip(body), bytes.Repeat([]byte{padByte}, short)...)
 }
 
-// post sends a service a JSON body, padded.
+// post sends a service of the router a JSON body.
 func (c *caller) post(ctx context.Context, path string, body []byte) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.service.base+path, bytes.NewReader(padded(body)))
+	c.used.Store(time.Now().UnixNano())
+	return c.send(ctx, c.service.client, c.service.base+path, body)
+}
+
+// send posts a JSON body, padded, with the caller's credential.
+func (c *caller) send(ctx context.Context, client *http.Client, address string, body []byte) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(padded(body)))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", c.credential())
-	c.used.Store(time.Now().UnixNano())
-	response, err := c.service.client.Do(request)
+	response, err := client.Do(request)
 	if err == nil {
 		c.answered(response)
 	}

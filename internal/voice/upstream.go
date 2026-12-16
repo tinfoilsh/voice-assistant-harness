@@ -69,6 +69,9 @@ type ChatRequest struct {
 	Tools           []json.RawMessage
 	ReasoningEffort string
 	MaxTokens       int
+	// Metadata is the session's, for an enclave whose own service writes
+	// the replies.
+	Metadata json.RawMessage
 }
 
 type ChatDelta struct {

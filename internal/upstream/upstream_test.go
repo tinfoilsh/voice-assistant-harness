@@ -92,6 +92,53 @@ func TestChatCollectsTextThinkingAndToolCalls(t *testing.T) {
 	}
 }
 
+func TestRepliesAreAskedOfTheEnclavesOwnService(t *testing.T) {
+	var routed []string
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routed = append(routed, r.URL.Path)
+		w.Header().Set("Content-Type", speechMediaType)
+	}))
+	t.Cleanup(router.Close)
+	var path, credential string
+	var asked chatBody
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, credential = r.URL.Path, r.Header.Get("Authorization")
+		json.NewDecoder(r.Body).Decode(&asked)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", `{"choices":[{"delta":{"content":"From the agent."}}]}`, sseDone)
+	}))
+	t.Cleanup(own.Close)
+	up := Unverified(router.URL, router.Client()).WithResponder(own.URL+"/turns").For(func() string { return testCredential }, func() {}, func() {})
+
+	var text strings.Builder
+	question := "Hi"
+	request := voice.ChatRequest{Model: "auto", Messages: []voice.Message{{Role: "user", Content: &question}}, Metadata: json.RawMessage(`{"thread":"t1"}`)}
+	if _, err := up.Chat(context.Background(), request, func(delta voice.ChatDelta) { text.WriteString(delta.Text) }); err != nil {
+		t.Fatal(err)
+	}
+	if text.String() != "From the agent." || path != "/turns" || credential != testCredential || len(routed) != 0 {
+		t.Fatalf("reply %q asked at %q with the credential %q; the router was asked %q", text.String(), path, credential, routed)
+	}
+	if asked.Model != "auto" || len(asked.Messages) != 1 || string(asked.Metadata) != `{"thread":"t1"}` {
+		t.Fatalf("the enclave's service was asked %+v", asked)
+	}
+	// The voice stays the router's.
+	if err := up.Speak(context.Background(), voice.SpeechRequest{Model: "qwen3-tts", Voice: "serena", Text: "Hello."}, func([]byte) {}); err != nil || !slices.Equal(routed, []string{speechPath}) {
+		t.Fatalf("speech: %v, the router was asked %q", err, routed)
+	}
+
+	// The router's language model is told nothing of the metadata.
+	var sent chatBody
+	plain := standIn(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&sent)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", sseDone)
+	})
+	if _, err := plain.Chat(context.Background(), request, func(voice.ChatDelta) {}); err != nil || sent.Model != "auto" || sent.Metadata != nil {
+		t.Fatalf("the router's language model was asked %+v: %v", sent, err)
+	}
+}
+
 func TestChatReportsARefusal(t *testing.T) {
 	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"no such model"}`, http.StatusBadRequest)

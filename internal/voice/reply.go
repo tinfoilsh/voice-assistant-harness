@@ -393,7 +393,7 @@ func (s *Session) converse(r *reply, sentences chan<- sentence) error {
 		var passErr error
 		result, err := s.up.Chat(r.ctx, ChatRequest{
 			Model: r.settings.Model, Messages: messages, Tools: tools,
-			ReasoningEffort: r.settings.Reasoning.Effort, MaxTokens: limit,
+			ReasoningEffort: r.settings.Reasoning.Effort, MaxTokens: limit, Metadata: r.settings.Metadata,
 		}, func(delta ChatDelta) {
 			if delta.Reasoning != "" {
 				s.mark(r, "llm_first_reasoning")
