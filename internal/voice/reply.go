@@ -483,8 +483,10 @@ func numbered(name string, index int) string {
 }
 
 // callTools asks the client to run a round's tools and waits for each
-// result. Once asked, the calls stay in the conversation: the client may have
-// run them even if the reply is interrupted.
+// result, toolWait for all of them. Once asked, the calls stay in the
+// conversation: the client may have run them even if the reply is
+// interrupted. A call is among the reply's waits only while its result is
+// awaited.
 func (s *Session) callTools(r *reply, current *round, calls []ToolCall) ([]Message, error) {
 	waits := make([]chan string, len(calls))
 	s.mu.Lock()
@@ -495,22 +497,35 @@ func (s *Session) callTools(r *reply, current *round, calls []ToolCall) ([]Messa
 		current.callItems = append(current.callItems, s.newItemID())
 	}
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		for _, call := range calls {
+			delete(r.waits, call.ID)
+		}
+		s.mu.Unlock()
+	}()
 	for i, call := range calls {
 		s.emit(ServerEvent{Type: ServerFunctionCall, ResponseID: r.id, ItemID: current.callItems[i],
 			CallID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
 	}
-	timeout := time.NewTimer(toolWait)
-	defer timeout.Stop()
+	late := make(chan struct{})
+	defer time.AfterFunc(toolWait, func() { close(late) }).Stop()
 	results := make([]Message, 0, len(calls))
 	for i, call := range calls {
 		output := toolTimedOut
 		select {
 		case output = <-waits[i]:
-		case <-timeout.C:
+		case <-late:
 		case <-r.ctx.Done():
 			return nil, r.ctx.Err()
 		}
 		s.mu.Lock()
+		// An output that came as the wait ended is the call's result still.
+		select {
+		case output = <-waits[i]:
+		default:
+		}
+		delete(r.waits, call.ID)
 		current.results[call.ID] = output
 		s.mu.Unlock()
 		results = append(results, Message{Role: "tool", ToolCallID: call.ID, Content: &output})

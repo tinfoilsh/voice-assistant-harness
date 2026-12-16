@@ -619,7 +619,7 @@ func TestClientRunsToolsAndTheirResultsAreKept(t *testing.T) {
 
 func TestToolTheClientWasAskedForStaysWhenTheReplyIsInterrupted(t *testing.T) {
 	call := ToolCall{ID: "call_1", Type: "function", Function: ToolFunction{Name: "save_note", Arguments: `{}`}}
-	up := &stubUpstream{turns: []stubTurn{{calls: []ToolCall{call}}}}
+	up := &stubUpstream{turns: []stubTurn{{calls: []ToolCall{call}}, {text: "It was not saved."}}}
 	c := newClient(t, up, "")
 	c.say(up, "Save a note")
 	c.next(ServerFunctionCall, 1)
@@ -634,6 +634,50 @@ func TestToolTheClientWasAskedForStaysWhenTheReplyIsInterrupted(t *testing.T) {
 	if len(c.items()) != 3 || c.count(ServerError) != 0 {
 		t.Fatalf("a late output changed the conversation: %+v, %v", c.items(), c.types())
 	}
+	// And the reply a client asks for after it is given: no reply goes on
+	// by itself with that output.
+	c.send(ClientResponseCreate, ClientEvent{})
+	if done := c.playAll(2); done.Metrics.TextHeard != "It was not saved." || len(up.requests) != 2 {
+		t.Fatalf("the reply asked for after a late output: %+v after %d model requests", done.Metrics, len(up.requests))
+	}
+}
+
+func TestEveryToolCallOfARoundHasTheSameTimeToReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := []ToolCall{
+			{ID: "call_1", Type: "function", Function: ToolFunction{Name: "one", Arguments: `{}`}},
+			{ID: "call_2", Type: "function", Function: ToolFunction{Name: "two", Arguments: `{}`}},
+			{ID: "call_3", Type: "function", Function: ToolFunction{Name: "three", Arguments: `{}`}},
+		}
+		up := &stubUpstream{turns: []stubTurn{{calls: calls}, {text: "One of three came back."}}}
+		c := newClient(t, up, `{"output_modalities":["text"]}`)
+		c.typed("Do all three")
+		synctest.Wait()
+		if c.count(ServerFunctionCall) != len(calls) {
+			t.Fatalf("calls: %v", c.types())
+		}
+		// The second returns; the first and the third never do.
+		output := `{"done":true}`
+		c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemFunctionOut, CallID: "call_2", Output: &output}})
+		time.Sleep(toolWait + time.Second)
+		synctest.Wait()
+		if c.count(ServerResponseDone) != 1 || len(up.requests) != 2 {
+			t.Fatalf("%v after the tools' time: %d model requests, events %v", toolWait, len(up.requests), c.types())
+		}
+		want := []string{"tool:" + toolTimedOut, "tool:" + output, "tool:" + toolTimedOut}
+		if got := content(up.requests[1].Messages); len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
+			t.Fatalf("the model read %q of the tools", got)
+		}
+		// An output that comes after that is too late, and the next reply
+		// asked for is given.
+		c.send(ClientItemCreate, ClientEvent{Item: &Item{Type: ItemFunctionOut, CallID: "call_1", Output: &output}})
+		up.turns = append(up.turns, stubTurn{text: "Again."})
+		c.send(ClientResponseCreate, ClientEvent{})
+		synctest.Wait()
+		if c.count(ServerResponseDone) != 2 || len(up.requests) != 3 {
+			t.Fatalf("after a late output: %d model requests, events %v", len(up.requests), c.types())
+		}
+	})
 }
 
 func TestSpeedShortensAudioAndThinkingStaysOutOfHistory(t *testing.T) {
