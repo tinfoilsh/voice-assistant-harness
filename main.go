@@ -39,9 +39,10 @@ const (
 	defaultSpare    = 2
 	headerLimit     = 10 * time.Second
 	// workerCommand is the first argument of a worker process, followed by
-	// the router's host and the enclave's public key.
+	// the router's host, the enclave's public key, and the address of the
+	// enclave's own service for replies, empty without one.
 	workerCommand   = "worker"
-	workerArguments = 4
+	workerArguments = 5
 	// frontCommand is the first argument of a front that asks a spawner for
 	// its workers, over the descriptor it inherits after the standard ones.
 	frontCommand      = "front"
@@ -60,7 +61,7 @@ func main() {
 	if len(os.Args) == workerArguments && os.Args[1] == workerCommand {
 		public, err := hex.DecodeString(os.Args[3])
 		if err == nil {
-			err = worker.Run(context.Background(), os.Args[2], public)
+			err = worker.Run(context.Background(), os.Args[2], os.Args[4], public)
 		}
 		if err != nil {
 			slog.Error("worker", "error", err)
@@ -76,12 +77,17 @@ func main() {
 	keyFile := flag.String("key", cmp.Or(os.Getenv("VOICE_KEY_FILE"), defaultKey), "X25519 private key of the callers' channels, endorsed by the enclave's attestation")
 	limit := flag.Int("max-sessions", cmp.Or(sessions, defaultSessions), "sessions served at once, each in a process of its own")
 	spare := flag.Int("spare-workers", cmp.Or(spares, defaultSpare), "workers kept ready for the next callers")
+	responder := flag.String("responder", os.Getenv("VOICE_RESPONDER_URL"), "address of a chat completions service of this enclave that writes the replies, in place of the router's language model")
 	arguments := os.Args[1:]
 	asksSpawner := len(arguments) > 0 && arguments[0] == frontCommand
 	if asksSpawner {
 		arguments = arguments[1:]
 	}
 	flag.CommandLine.Parse(arguments)
+	if _, err := worker.ResponderPort(*responder); err != nil {
+		slog.Error("unusable setting", "responder", *responder, "error", err)
+		os.Exit(1)
+	}
 
 	self, err := os.Executable()
 	if err != nil {
@@ -93,7 +99,7 @@ func main() {
 			slog.Error("unknown setting", "variable", workerIDsVariable, "value", ids, "want", uniqueIDs)
 			os.Exit(1)
 		}
-		os.Exit(superviseFront(self, arguments, *keyFile, *router))
+		os.Exit(superviseFront(self, arguments, *keyFile, *router, *responder))
 	}
 
 	key, err := channel.LoadKey(*keyFile)
@@ -105,7 +111,7 @@ func main() {
 		slog.Error("make the process undumpable", "error", err)
 		os.Exit(1)
 	}
-	start := front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes()))
+	start := front.Spawn(self, workerCommand, *router, hex.EncodeToString(key.PublicKey().Bytes()), *responder)
 	if asksSpawner {
 		spawner, err := spawn.Connect(os.NewFile(spawnerDescriptor, "spawner"), key.PublicKey().Bytes())
 		if err != nil {
@@ -127,7 +133,7 @@ func main() {
 	}
 	context.AfterFunc(signalled, func() { server.Shutdown(context.Background()) })
 
-	slog.Info("listening", "addr", *addr, "router", *router, "max_sessions", *limit, "spare_workers", *spare, "worker_ids", asksSpawner)
+	slog.Info("listening", "addr", *addr, "router", *router, "responder", *responder, "max_sessions", *limit, "spare_workers", *spare, "worker_ids", asksSpawner)
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		slog.Error("serve", "error", err)
 		os.Exit(1)
@@ -137,7 +143,7 @@ func main() {
 // superviseFront runs the front as the owner of the session key, without the
 // privileges of this process, and starts the front's workers, each under a
 // user id of its own. It returns the front's exit status.
-func superviseFront(self string, arguments []string, keyFile, router string) int {
+func superviseFront(self string, arguments []string, keyFile, router, responder string) int {
 	if err := spawn.Check(); err != nil {
 		slog.Error("start the spawner", "error", err)
 		return 1
@@ -180,7 +186,7 @@ func superviseFront(self string, arguments []string, keyFile, router string) int
 		if len(public) != publicKeyBytes {
 			return nil, errors.New("the front did not name the enclave's public key")
 		}
-		return []string{self, workerCommand, router, hex.EncodeToString(public)}, nil
+		return []string{self, workerCommand, router, hex.EncodeToString(public), responder}, nil
 	}, true)
 	if err != nil {
 		slog.Error("spawner", "error", err)

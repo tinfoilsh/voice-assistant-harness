@@ -19,8 +19,8 @@ import (
 
 const (
 	// probeEnv marks the test binary's run as the confined process. It holds
-	// the address of a listener the worker must not reach and a file it must
-	// not read.
+	// the address of a listener the worker must not reach, a file it must
+	// not read, and the address of a service of its own enclave.
 	probeEnv = "CONFINE_PROBE"
 	// scopedABI is the first Landlock version that scopes signals.
 	scopedABI = 6
@@ -56,10 +56,12 @@ func describe(err error) string {
 // probe confines the process and tries what a worker that was taken over
 // would try.
 func probe(target string) {
-	var listener, secret string
-	fmt.Sscan(target, &listener, &secret)
+	var listener, secret, beside string
+	fmt.Sscan(target, &listener, &secret, &beside)
 	parent := os.Getppid()
-	if err := Worker(); err != nil {
+	_, port, _ := net.SplitHostPort(beside)
+	own, _ := strconv.ParseUint(port, 10, 16)
+	if err := Worker(uint16(own)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -118,6 +120,9 @@ func probe(target string) {
 	if _, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(servicePort)); err != nil && !errors.Is(err, syscall.ECONNREFUSED) {
 		found.Kept["connect to the services' port"] = err.Error()
 	}
+	if _, err := net.Dial("tcp", beside); err != nil {
+		found.Kept["connect to a service of its own enclave"] = err.Error()
+	}
 	if _, err := os.ReadFile("/etc/hosts"); err != nil {
 		found.Kept["read the name resolution settings"] = err.Error()
 	}
@@ -159,12 +164,17 @@ func TestWorkerReachesNothingOfAnotherCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	beside, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer beside.Close()
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("another caller's words"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	confined := exec.Command(os.Args[0])
-	confined.Env = []string{probeEnv + "=" + listener.Addr().String() + " " + secret}
+	confined.Env = []string{probeEnv + "=" + listener.Addr().String() + " " + secret + " " + beside.Addr().String()}
 	confined.Stderr = os.Stderr
 	output, err := confined.Output()
 	if err != nil {

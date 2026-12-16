@@ -32,6 +32,8 @@ type chatBody struct {
 	MaxTokens       int               `json:"max_tokens"`
 	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
 	Tools           []json.RawMessage `json:"tools,omitempty"`
+	// Metadata is the session's, for the enclave's own service only.
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 
 type chatStreamOptions struct {
@@ -63,17 +65,29 @@ type chatChunk struct {
 	} `json:"usage"`
 }
 
+// Chat asks for a reply: of the enclave's own service when it has one, with
+// the session's metadata, and else of the router's language model.
 func (c *caller) Chat(ctx context.Context, request voice.ChatRequest, delta func(voice.ChatDelta)) (voice.ChatResult, error) {
-	payload, err := json.Marshal(chatBody{
+	body := chatBody{
 		Model: request.Model, Messages: request.Messages, Stream: true, StreamOptions: chatStreamOptions{IncludeUsage: true},
 		MaxTokens: request.MaxTokens, ReasoningEffort: request.ReasoningEffort, Tools: request.Tools,
-	})
+	}
+	own := c.service.responder != ""
+	if own {
+		body.Metadata = request.Metadata
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return voice.ChatResult{}, err
 	}
 	ctx, watch, done := watchIdle(ctx, chatIdle)
 	defer done()
-	response, err := c.post(ctx, chatPath, payload)
+	var response *http.Response
+	if own {
+		response, err = c.send(ctx, c.service.beside, c.service.responder, payload)
+	} else {
+		response, err = c.post(ctx, chatPath, payload)
+	}
 	if err != nil {
 		return voice.ChatResult{}, fmt.Errorf("the language model could not be reached: %w", err)
 	}

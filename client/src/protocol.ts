@@ -64,6 +64,13 @@ export interface Session {
    * these change more freely than the rest.
    */
   include: ("response.judgment" | "response.metrics")[];
+  /**
+   * What the service that writes the replies needs to know of the
+   * conversation, when the enclave has such a service of its own: it gets
+   * the object as it is, and no model service of the router does. At most
+   * 16 KiB; `{}` clears it.
+   */
+  metadata?: Record<string, unknown>;
   audio: {
     input: {
       format: AudioFormat;
@@ -112,6 +119,7 @@ export type SessionUpdate = DeepPartial<Session>;
 
 /** The settings a `response.create` changes for its reply alone. */
 export type ResponseUpdate = DeepPartial<Pick<Session, "instructions" | "model" | "reasoning" | "tools" | "output_modalities" | "max_output_tokens">> & {
+  metadata?: Record<string, unknown>;
   audio?: { output?: Partial<Session["audio"]["output"]> };
 };
 

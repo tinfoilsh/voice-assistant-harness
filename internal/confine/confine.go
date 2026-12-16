@@ -95,8 +95,9 @@ func Undumpable() error {
 
 // Worker confines the calling process for good. It may then read the name
 // resolution settings and the certificate authorities, connect to the model
-// services and use the descriptors it already holds.
-func Worker() error {
+// services and use the descriptors it already holds. beside are the TCP
+// ports of the enclave's own services that a worker reaches too.
+func Worker(beside ...uint16) error {
 	for resource, limit := range map[int]uint64{unix.RLIMIT_CORE: 0, unix.RLIMIT_NOFILE: maxFiles, unix.RLIMIT_DATA: maxDataBytes} {
 		if err := unix.Setrlimit(resource, &unix.Rlimit{Cur: limit, Max: limit}); err != nil {
 			return fmt.Errorf("set resource limit %d: %w", resource, err)
@@ -111,12 +112,16 @@ func Worker() error {
 	if err := unix.Prctl(unix.PR_SET_MDWE, unix.PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0); err != nil {
 		return fmt.Errorf("refuse executable memory: %w", err)
 	}
-	// Signals and abstract Unix sockets are scoped to this process as well.
-	err := landlock.V6.Restrict(
+	rules := []landlock.Rule{
 		landlock.ROFiles("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf").IgnoreIfMissing(),
 		landlock.RODirs("/etc/ssl/certs").IgnoreIfMissing(),
 		landlock.ConnectTCP(servicePort),
-	)
+	}
+	for _, port := range beside {
+		rules = append(rules, landlock.ConnectTCP(port))
+	}
+	// Signals and abstract Unix sockets are scoped to this process as well.
+	err := landlock.V6.Restrict(rules...)
 	if err != nil {
 		return fmt.Errorf("apply Landlock: %w", err)
 	}

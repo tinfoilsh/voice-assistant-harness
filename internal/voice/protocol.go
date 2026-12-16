@@ -225,6 +225,11 @@ type Settings struct {
 	// IncludeMetrics. The Realtime API has the setting, with values of its
 	// own.
 	Include []string `json:"include"`
+	// Metadata is an object the harness hands, as it is, to the service
+	// that writes the replies when the enclave has one of its own: what
+	// that service needs to know of the conversation. It goes to no model
+	// service of the router.
+	Metadata json.RawMessage `json:"metadata,omitempty"`
 
 	// The settings below are not in the Realtime API.
 
@@ -338,6 +343,7 @@ type SettingsUpdate struct {
 	OutputModalities *[]string        `json:"output_modalities"`
 	MaxOutputTokens  *int             `json:"max_output_tokens"`
 	Include          *[]string        `json:"include"`
+	Metadata         json.RawMessage  `json:"metadata"`
 	Audio            *AudioUpdate     `json:"audio"`
 	AssistantName    *string          `json:"assistant_name"`
 	Respond          *string          `json:"respond"`
@@ -385,6 +391,7 @@ type ResponseUpdate struct {
 	Tools            *[]Tool              `json:"tools"`
 	OutputModalities *[]string            `json:"output_modalities"`
 	MaxOutputTokens  *int                 `json:"max_output_tokens"`
+	Metadata         json.RawMessage      `json:"metadata"`
 	Audio            *ResponseAudioUpdate `json:"audio"`
 }
 

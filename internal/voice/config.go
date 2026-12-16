@@ -42,6 +42,7 @@ const (
 	maxInstructionsBytes = 2 << 20
 	maxTools             = 64
 	maxQuestionBytes     = 4 << 10
+	maxMetadataBytes     = 16 << 10
 	maxItems             = 4096
 	// MaxTextRunes bounds a typed turn.
 	MaxTextRunes = 32000
@@ -135,7 +136,7 @@ func parseResponse(raw json.RawMessage) (*SettingsUpdate, error) {
 		return nil, err
 	}
 	settings := &SettingsUpdate{Instructions: update.Instructions, Model: update.Model, Reasoning: update.Reasoning,
-		Tools: update.Tools, OutputModalities: update.OutputModalities, MaxOutputTokens: update.MaxOutputTokens}
+		Tools: update.Tools, OutputModalities: update.OutputModalities, MaxOutputTokens: update.MaxOutputTokens, Metadata: update.Metadata}
 	if update.Audio != nil {
 		settings.Audio = &AudioUpdate{Output: update.Audio.Output}
 	}
@@ -173,6 +174,16 @@ func (c Settings) with(u *SettingsUpdate) (Settings, error) {
 			return c, fmt.Errorf("instructions are longer than %d bytes", maxInstructionsBytes)
 		}
 		c.Instructions = *u.Instructions
+	}
+	if len(u.Metadata) > 0 && string(u.Metadata) != "null" {
+		var metadata bytes.Buffer
+		if u.Metadata[0] != '{' || json.Compact(&metadata, u.Metadata) != nil || metadata.Len() > maxMetadataBytes {
+			return c, fmt.Errorf("metadata must be an object of at most %d bytes", maxMetadataBytes)
+		}
+		// An empty object is no metadata.
+		if c.Metadata = nil; metadata.Len() > len("{}") {
+			c.Metadata = metadata.Bytes()
+		}
 	}
 	type name struct {
 		field string
