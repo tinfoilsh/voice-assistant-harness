@@ -49,6 +49,19 @@ type stubUpstream struct {
 	transcriber *stubTranscriber
 	// warmed counts the times the connection was got ready.
 	warmed int
+	// keeping counts the sessions whose place with the services is held, and
+	// kept those whose place was held and given up.
+	keeping, kept int
+}
+
+func (u *stubUpstream) Keep(ctx context.Context) {
+	u.mu.Lock()
+	u.keeping++
+	u.mu.Unlock()
+	<-ctx.Done()
+	u.mu.Lock()
+	u.keeping, u.kept = u.keeping-1, u.kept+1
+	u.mu.Unlock()
 }
 
 func (u *stubUpstream) Warm(context.Context) {
@@ -474,6 +487,32 @@ func TestSessionIsAnnouncedBeforeItsServicesReport(t *testing.T) {
 	c.next(ServerServiceStatus, 2)
 	if types := c.types(); !slices.Equal(types[:3], []string{ServerSessionCreated, ServerServiceStatus, ServerServiceStatus}) {
 		t.Fatalf("the session opened with %v", types)
+	}
+}
+
+func TestSessionHoldsItsPlaceWithTheServicesUntilItCloses(t *testing.T) {
+	up := &stubUpstream{}
+	session := NewSession(t.Context(), up, func(ServerEvent) {})
+	if err := session.Start([]byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	held := func() (keeping, kept int) {
+		up.mu.Lock()
+		defer up.mu.Unlock()
+		return up.keeping, up.kept
+	}
+	// Nothing is said and nothing asked: the place is held all the same.
+	for deadline := time.Now().Add(testWait); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if keeping, _ := held(); keeping == 1 {
+			break
+		}
+	}
+	if keeping, kept := held(); keeping != 1 || kept != 0 {
+		t.Fatalf("an open session holds %d places with the services and gave up %d", keeping, kept)
+	}
+	session.Close()
+	if keeping, kept := held(); keeping != 0 || kept != 1 {
+		t.Fatalf("a closed session holds %d places with the services and gave up %d", keeping, kept)
 	}
 }
 

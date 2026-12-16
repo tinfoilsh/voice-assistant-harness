@@ -145,6 +145,56 @@ func TestModelServicesAreShownWhatTheCredentialIsTradedFor(t *testing.T) {
 	}
 }
 
+func TestSessionWithNothingToAskKeepsItsTradeCurrent(t *testing.T) {
+	// A trade good for a second is due again after half of one.
+	router, service := &shown{}, &trader{answer: `{"authorization":"Bearer traded","expires_in":1}`}
+	up, _, refused := trading(t, router, service)
+	ctx, stop := context.WithCancel(t.Context())
+	kept := make(chan struct{})
+	go func() {
+		up.Keep(ctx)
+		close(kept)
+	}()
+	began := time.Now()
+	for deadline := began.Add(testWait); service.made() < 2 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if service.made() < 2 || len(router.requests()) != 0 || *refused != 0 {
+		t.Fatalf("a session with nothing to ask made %d trades, asked the model services %q and was refused %d times", service.made(), router.requests(), *refused)
+	}
+	// The next trade is made while the one before still stands.
+	if took := time.Since(began); took >= time.Second {
+		t.Fatalf("a trade good for a second was made again after %v", took)
+	}
+	stop()
+	select {
+	case <-kept:
+	case <-time.After(testWait):
+		t.Fatal("a session that is over still keeps its trade")
+	}
+
+	// A credential the service refuses is kept no longer, and ends its session.
+	models := httptest.NewServer(router)
+	t.Cleanup(models.Close)
+	beside := httptest.NewServer(&trader{})
+	t.Cleanup(beside.Close)
+	ended := 0
+	another := Unverified(models.URL, models.Client()).WithAccess(beside.URL+"/credentials").
+		For(func() string { return "Bearer another ticket" }, func() {}, func() { ended++ })
+	gone := make(chan struct{})
+	go func() {
+		another.Keep(t.Context())
+		close(gone)
+	}()
+	select {
+	case <-gone:
+	case <-time.After(testWait):
+		t.Fatal("a refused credential was still traded")
+	}
+	if ended != 1 {
+		t.Fatalf("a credential refused while nothing was asked ended its session %d times", ended)
+	}
+}
+
 func TestEnclavesOwnServicesAreShownTheCallersCredential(t *testing.T) {
 	router, service := &shown{}, &trader{}
 	models := httptest.NewServer(router)

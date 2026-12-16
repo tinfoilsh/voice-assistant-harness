@@ -35,6 +35,9 @@ const (
 	// freshAccess is how soon after a trade a model service's refusal is the
 	// credential's own, and not that of a trade that has aged.
 	freshAccess = 10 * time.Second
+	// accessRetry is how long after a trade that could not be made a session
+	// with no request to send tries the next one.
+	accessRetry = 5 * time.Second
 )
 
 var (
@@ -98,6 +101,33 @@ func (c *caller) shown(ctx context.Context) (http.Header, error) {
 	}
 	c.traded = nil
 	return nil, err
+}
+
+// Keep trades the caller's credential as its session starts, and again each
+// time the trade is due, until ctx ends or the credential is refused. A
+// credential service may hold a caller's session only for as long as it is
+// asked, and a session whose caller says nothing sends no request that would
+// ask.
+func (c *caller) Keep(ctx context.Context) {
+	if c.service.access == "" {
+		return
+	}
+	for {
+		if _, err := c.shown(ctx); errors.Is(err, errAccessRefused) {
+			return
+		}
+		wait := accessRetry
+		c.trading.Lock()
+		if c.traded != nil && time.Now().Before(c.traded.renew) {
+			wait = time.Until(c.traded.renew)
+		}
+		c.trading.Unlock()
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // trade asks the enclave's credential service what the model services are

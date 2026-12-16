@@ -88,6 +88,7 @@ func (u *stub) Decide(context.Context, voice.DecisionRequest) (map[string]float6
 func (u *stub) Diarize(context.Context, string, func(string, string)) voice.Diarizer { return nil }
 
 func (u *stub) Warm(context.Context) {}
+func (u *stub) Keep(context.Context) {}
 
 func (u *stub) Speak(ctx context.Context, request voice.SpeechRequest, audio func([]byte)) error {
 	pcm := make([]byte, replyPCMLen)

@@ -25,6 +25,9 @@ type Upstream interface {
 	// Warm gets the connection to the services ready when it has been idle
 	// for long enough to be closed, so that a turn's requests find it open.
 	Warm(ctx context.Context)
+	// Keep holds the caller's place with the services until ctx ends, where
+	// a service holds one only for as long as it is asked.
+	Keep(ctx context.Context)
 }
 
 // Diarizer tells the speakers of a conversation apart, a stretch of speech
