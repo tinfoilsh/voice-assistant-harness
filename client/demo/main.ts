@@ -100,9 +100,10 @@ const replies = new Map<string, ReplyView>();
 /** `?echo=own`: this page cancels echo itself. An assistant is made for one or the other, so the choice reloads the page. */
 const ECHO_PARAMETER = "echo";
 const OWN_ECHO = new URLSearchParams(location.search).get(ECHO_PARAMETER) === "own";
-/** `?loudness=2`: replies are played with that gain. */
+/** `?loudness=2`: replies are played with that gain, of at most MAX_LOUDNESS. */
 const LOUDNESS_PARAMETER = "loudness";
-const LOUDNESS = Number(new URLSearchParams(location.search).get(LOUDNESS_PARAMETER)) || 1;
+const MAX_LOUDNESS = 4;
+const LOUDNESS = Math.min(MAX_LOUDNESS, Math.max(0, Number(new URLSearchParams(location.search).get(LOUDNESS_PARAMETER)))) || 1;
 const va = {
   /** What the page's echo canceller last told of its work. */
   echo: undefined as EchoReadings | undefined,
@@ -114,7 +115,8 @@ const va = {
   assistant: () => assistant,
   replay,
 };
-Object.assign(window, { va });
+// The handle gives the page's console the key and the words of a session: for development only.
+if (import.meta.env.DEV) Object.assign(window, { va });
 
 function setPill(name: "conn" | "asr" | "mic" | "turn", state: string, text: string, title?: string) {
   const pill = $(`pill-${name}`);
