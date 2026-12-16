@@ -84,7 +84,7 @@ func (c *caller) Chat(ctx context.Context, request voice.ChatRequest, delta func
 	defer done()
 	var response *http.Response
 	if own {
-		response, err = c.send(ctx, c.service.beside, c.service.responder, payload)
+		response, err = c.ask(ctx, c.service.responder, payload)
 	} else {
 		response, err = c.post(ctx, chatPath, payload)
 	}

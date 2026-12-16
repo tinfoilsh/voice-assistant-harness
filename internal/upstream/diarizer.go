@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"sync"
@@ -183,13 +182,18 @@ func (d *diarizer) run(ctx context.Context) {
 func (d *diarizer) connect(ctx context.Context, ready func()) string {
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
 	query := url.Values{"model": {d.model}}
+	headers, err := d.caller.shown(dialing)
+	if err != nil {
+		cancel()
+		return err.Error()
+	}
 	conn, response, err := websocket.Dial(dialing, d.caller.service.base+diarizationPath+"?"+query.Encode(), &websocket.DialOptions{
 		HTTPClient: d.caller.service.client,
-		HTTPHeader: http.Header{"Authorization": {d.caller.credential()}},
+		HTTPHeader: headers,
 	})
 	cancel()
 	if response != nil {
-		d.caller.answered(response)
+		d.caller.routed(response)
 	}
 	if err != nil {
 		if response != nil {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,14 +41,16 @@ const (
 	padByte  = ' '
 )
 
-// Service is the inference router, and the enclave's own service for replies
-// when it has one.
+// Service is the inference router, and the enclave's own services for replies
+// and credentials when it has them.
 type Service struct {
 	base   string
 	client *http.Client
 	// responder is the address replies are asked of in place of the
-	// router's language model, and beside the client that reaches it.
+	// router's language model, access the address a caller's credential is
+	// traded at, and beside the client that reaches them.
 	responder string
+	access    string
 	beside    *http.Client
 }
 
@@ -99,6 +102,10 @@ type caller struct {
 	credential func() string
 	accepted   func()
 	refused    func()
+	// traded is what the model services are shown for the credential, where
+	// the enclave trades it; trading guards it and makes one trade at a time.
+	trading sync.Mutex
+	traded  *access
 	// used is when the connection last carried a request, in Unix
 	// nanoseconds.
 	used atomic.Int64
@@ -123,7 +130,8 @@ func (c *caller) Warm(ctx context.Context) {
 	}
 }
 
-// answered notes the status of a service's answer.
+// answered notes the status of the answer of a service that was shown the
+// caller's own credential.
 func (c *caller) answered(response *http.Response) {
 	switch {
 	case response.StatusCode == http.StatusUnauthorized:
@@ -133,6 +141,16 @@ func (c *caller) answered(response *http.Response) {
 	}
 }
 
+// routed notes the status of a model service's answer. One that refuses what
+// was traded a while ago has it traded again, and the credential is not
+// refused for it.
+func (c *caller) routed(response *http.Response) {
+	if response.StatusCode == http.StatusUnauthorized && c.aged() {
+		return
+	}
+	c.answered(response)
+}
+
 // padded returns a JSON body with the padding that brings it to a whole
 // number of blocks.
 func padded(body []byte) []byte {
@@ -140,25 +158,39 @@ func padded(body []byte) []byte {
 	return append(slices.Clip(body), bytes.Repeat([]byte{padByte}, short)...)
 }
 
-// post sends a service of the router a JSON body.
+// post sends a service of the router a JSON body, padded, with what
+// authorizes the caller there.
 func (c *caller) post(ctx context.Context, path string, body []byte) (*http.Response, error) {
-	c.used.Store(time.Now().UnixNano())
-	return c.send(ctx, c.service.client, c.service.base+path, body)
-}
-
-// send posts a JSON body, padded, with the caller's credential.
-func (c *caller) send(ctx context.Context, client *http.Client, address string, body []byte) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(padded(body)))
+	headers, err := c.shown(ctx)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", c.credential())
-	response, err := client.Do(request)
+	c.used.Store(time.Now().UnixNano())
+	response, err := c.send(ctx, c.service.client, c.service.base+path, body, headers)
+	if err == nil {
+		c.routed(response)
+	}
+	return response, err
+}
+
+// ask sends a service of the enclave a JSON body, padded, with the caller's
+// own credential.
+func (c *caller) ask(ctx context.Context, address string, body []byte) (*http.Response, error) {
+	response, err := c.send(ctx, c.service.beside, address, body, http.Header{"Authorization": {c.credential()}})
 	if err == nil {
 		c.answered(response)
 	}
 	return response, err
+}
+
+func (c *caller) send(ctx context.Context, client *http.Client, address string, body []byte, headers http.Header) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(padded(body)))
+	if err != nil {
+		return nil, err
+	}
+	request.Header = headers
+	request.Header.Set("Content-Type", "application/json")
+	return client.Do(request)
 }
 
 // refusal describes a response that is not the stream that was asked for.

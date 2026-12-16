@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -152,14 +151,19 @@ func (t *transcriber) run(ctx context.Context) {
 func (t *transcriber) connect(ctx context.Context, ready func()) string {
 	query := url.Values{"intent": {"transcription"}, "model": {t.model}}
 	dialing, cancel := context.WithTimeout(ctx, realtimeConnect)
+	headers, err := t.caller.shown(dialing)
+	if err != nil {
+		cancel()
+		return err.Error()
+	}
 	conn, response, err := websocket.Dial(dialing, t.caller.service.base+realtimePath+"?"+query.Encode(), &websocket.DialOptions{
 		HTTPClient:   t.caller.service.client,
-		HTTPHeader:   http.Header{"Authorization": {t.caller.credential()}},
+		HTTPHeader:   headers,
 		Subprotocols: []string{realtimeSubprotocol},
 	})
 	cancel()
 	if response != nil {
-		t.caller.answered(response)
+		t.caller.routed(response)
 	}
 	if err != nil {
 		if response != nil {
