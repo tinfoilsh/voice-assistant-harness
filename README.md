@@ -12,7 +12,7 @@ The events are named and shaped after [OpenAI's Realtime API](https://platform.o
 
 The first event is `session.update` with the session's settings and a `credential`, a Tinfoil API key or access token; the harness answers `session.created`, which also carries `protocol_revision`, a number raised with each change to what the two say to each other, so that a client knows what the harness it reached can do. A later `session.update` with a `credential` replaces it, which is how a client keeps a short-lived token fresh. A session ends when a model service refuses its credential, or when none has taken it within 15 s. It also ends after 30 minutes without speech, a reply, or an event from the client other than audio, and after 12 hours; the last event then is an `error` with the code `session_ended`. A site that relays the WebSocket may put the credential in the `Authorization` header of the upgrade request instead; the relay then sees that credential and, of the session, only the sizes and timing of its sealed messages.
 
-Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. The client sends all of its microphone's audio, speech or not, as it is captured:
+Audio is mono 16-bit PCM in base64, 16 kHz from the client and 24 kHz to it. A session may be 30 s of audio ahead of the clock, as when its client sends a recording; beyond that its events are taken up at twice the speed at which a microphone sends audio. The client sends all of its microphone's audio, speech or not, as it is captured:
 
 | Client event | |
 |---|---|
