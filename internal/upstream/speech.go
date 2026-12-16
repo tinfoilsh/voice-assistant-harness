@@ -1,7 +1,6 @@
 package upstream
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,7 +38,7 @@ func (c *caller) Speak(ctx context.Context, request voice.SpeechRequest, audio f
 	}
 	ctx, watch, done := watchIdle(ctx, speechIdle)
 	defer done()
-	response, err := c.post(ctx, speechPath, bytes.NewReader(payload))
+	response, err := c.post(ctx, speechPath, payload)
 	if err != nil {
 		return fmt.Errorf("the voice could not be reached: %w", err)
 	}
