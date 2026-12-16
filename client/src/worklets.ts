@@ -372,8 +372,16 @@ class PlayerProcessor extends AudioWorkletProcessor {
 registerProcessor('player-processor', PlayerProcessor);
 `;
 
-/** Adds a worklet's source to an audio context. */
-export async function addWorklet(context: BaseAudioContext, source: string): Promise<void> {
+/**
+ * Adds a worklet to an audio context: from `file`, where the page serves the
+ * worklet's source itself, or else from a Blob URL of the source, which a
+ * content security policy that keeps scripts to the page's origin refuses.
+ */
+export async function addWorklet(context: BaseAudioContext, source: string, file?: string | URL): Promise<void> {
+  if (file !== undefined) {
+    await context.audioWorklet.addModule(file);
+    return;
+  }
   const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
   try {
     await context.audioWorklet.addModule(url);

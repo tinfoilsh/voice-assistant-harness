@@ -32,6 +32,8 @@ The browser keeps the assistant's own voice out of the microphone unless told ot
 
 `loudness` is the gain replies are played with, for a loudspeaker that is too quiet at its loudest; above 1 a limiter keeps the peaks under full scale. The assistant's own voice then comes back louder to the microphone too.
 
+The client's two audio worklets are loaded from Blob URLs, which a content security policy that keeps scripts to the page's own origin refuses. Such a page serves the files `capture-worklet.js` and `player-worklet.js` of this package's `dist` itself and names them: `worklets: { capture: "/voice/capture-worklet.js", player: "/voice/player-worklet.js" }`.
+
 `assistant.analyser("microphone")` and `assistant.analyser("playback")` give an `AnalyserNode` of what the microphone sends and of what is played, for a page that shows the two voices.
 
 `VoiceConnection`, `Capture` and `Player` are exported for a page that wants only some of the parts, and [src/protocol.ts](src/protocol.ts) types every event.
