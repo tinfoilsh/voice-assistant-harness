@@ -560,8 +560,9 @@ func (s *Session) createItem(event ClientEvent) {
 	}
 	s.mu.Lock()
 	if item.Type == ItemFunctionOut {
+		// Only a reply that is still running waits for an output.
 		var wait chan string
-		if s.reply != nil {
+		if s.reply != nil && s.reply.ctx.Err() == nil {
 			wait = s.reply.waits[item.CallID]
 		}
 		// An output is part of the conversation only after its call.
@@ -569,13 +570,13 @@ func (s *Session) createItem(event ClientEvent) {
 		answered := slices.ContainsFunc(s.items, func(other Item) bool { return other.Type == ItemFunctionOut && other.CallID == item.CallID })
 		if wait != nil || !called || answered {
 			s.returned = wait != nil
-			s.mu.Unlock()
 			if wait != nil {
 				select {
 				case wait <- *item.Output:
 				default:
 				}
 			}
+			s.mu.Unlock()
 			return
 		}
 	}
