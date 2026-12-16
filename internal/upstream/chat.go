@@ -2,7 +2,6 @@ package upstream
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,7 +73,7 @@ func (c *caller) Chat(ctx context.Context, request voice.ChatRequest, delta func
 	}
 	ctx, watch, done := watchIdle(ctx, chatIdle)
 	defer done()
-	response, err := c.post(ctx, chatPath, bytes.NewReader(payload))
+	response, err := c.post(ctx, chatPath, payload)
 	if err != nil {
 		return voice.ChatResult{}, fmt.Errorf("the language model could not be reached: %w", err)
 	}

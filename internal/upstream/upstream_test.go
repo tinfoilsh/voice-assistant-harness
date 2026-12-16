@@ -167,6 +167,47 @@ func TestSpeakDeliversWholeSamples(t *testing.T) {
 	}
 }
 
+func TestRequestsOfDifferentLengthsAreOfOneSize(t *testing.T) {
+	var sizes []int
+	var inputs []string
+	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sizes = append(sizes, len(body))
+		var sent struct {
+			Input string `json:"input"`
+		}
+		if err := json.Unmarshal(body, &sent); err != nil {
+			t.Errorf("the body is not JSON: %v", err)
+		}
+		inputs = append(inputs, sent.Input)
+		switch r.URL.Path {
+		case speechPath:
+			w.Header().Set("Content-Type", speechMediaType)
+		case decisionPath:
+			fmt.Fprint(w, `{"answers":[{"name":"first","probability":0.5}]}`)
+		}
+	})
+	// A short sentence and a longer one, and a turn as it grows by a word.
+	sentences := []string{"Yes.", "It is in the second drawer on the left."}
+	for _, sentence := range sentences {
+		if err := up.Speak(context.Background(), voice.SpeechRequest{Model: "qwen3-tts", Voice: "serena", Text: sentence}, func([]byte) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turns := []string{"Could you", "Could you remind"}
+	for _, turn := range turns {
+		if _, err := up.Decide(context.Background(), voice.DecisionRequest{Model: "decision-medium", Input: turn, Questions: []voice.Question{{Name: "first", Instructions: "Is it finished?"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(inputs, append(sentences, turns...)) {
+		t.Fatalf("the services read %q", inputs)
+	}
+	if sizes[0] != sizes[1] || sizes[2] != sizes[3] || sizes[0]%padBlock != 0 || sizes[2]%padBlock != 0 {
+		t.Fatalf("bodies of %v bytes, want one size for the two sentences and one for the two turns, in whole blocks", sizes)
+	}
+}
+
 func TestSpeakRejectsAnotherFormat(t *testing.T) {
 	up := standIn(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/mpeg")

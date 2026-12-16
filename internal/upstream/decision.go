@@ -1,7 +1,6 @@
 package upstream
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,7 +48,7 @@ func (c *caller) Decide(ctx context.Context, request voice.DecisionRequest) (map
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.post(ctx, decisionPath, bytes.NewReader(payload))
+	response, err := c.post(ctx, decisionPath, payload)
 	if err != nil {
 		return nil, fmt.Errorf("the decision model could not be reached: %w", err)
 	}

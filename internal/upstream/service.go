@@ -5,10 +5,12 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,6 +32,12 @@ const (
 	// may find it closed: the client closes it after 90 s.
 	warmAfter = time.Minute
 	warmLimit = 5 * time.Second
+	// A request's body is padded to a multiple of padBlock bytes with
+	// padByte, which JSON allows after a value: its size then tells
+	// whatever carries the enclave's traffic no more of a sentence's or a
+	// turn's length than the block it ends in.
+	padBlock = 256
+	padByte  = ' '
 )
 
 // Service is the inference router.
@@ -110,8 +118,16 @@ func (c *caller) answered(response *http.Response) {
 	}
 }
 
-func (c *caller) post(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.service.base+path, body)
+// padded returns a JSON body with the padding that brings it to a whole
+// number of blocks.
+func padded(body []byte) []byte {
+	short := (padBlock - len(body)%padBlock) % padBlock
+	return append(slices.Clip(body), bytes.Repeat([]byte{padByte}, short)...)
+}
+
+// post sends a service a JSON body, padded.
+func (c *caller) post(ctx context.Context, path string, body []byte) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.service.base+path, bytes.NewReader(padded(body)))
 	if err != nil {
 		return nil, err
 	}
