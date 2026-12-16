@@ -456,6 +456,7 @@ const (
 	listenerStep    = voice.InputSampleRate * 24 / 100
 	listenerLatency = voice.InputSampleRate * 32 / 100
 	listenerWindow  = voice.InputSampleRate * 125 / 10000
+	listenerVoices  = 8
 )
 
 // listener stands in for the diarization service. The value of a frame's
@@ -476,6 +477,9 @@ type listener struct {
 	// quietUntil keeps the answers back until this many samples arrived, as a
 	// service does that is slower than the audio.
 	quietUntil int
+	// firstVoices is how many speakers a row of the first connection tells
+	// apart, when it is not the service's own.
+	firstVoices int
 }
 
 func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
@@ -492,6 +496,10 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 	step := float64(listenerStep) / voice.InputSampleRate
 	if l.firstStep != nil && l.connections == 1 {
 		step = *l.firstStep
+	}
+	voices := listenerVoices
+	if l.firstVoices != 0 && l.connections == 1 {
+		voices = l.firstVoices
 	}
 	l.mu.Unlock()
 	if refuse {
@@ -528,7 +536,7 @@ func (l *listener) serve(w http.ResponseWriter, r *http.Request) {
 		var rows [][]int
 		for answered*frameSamples+listenerLatency+listenerWindow <= len(samples) {
 			for range listenerStep / frameSamples {
-				row := make([]int, 8)
+				row := make([]int, voices)
 				if speaker := samples[answered*frameSamples]; speaker > 0 {
 					row[speaker-1] = 100
 				}
@@ -699,6 +707,18 @@ func TestDiarizerLeavesLateFramesOutOfTheNextStretch(t *testing.T) {
 	}
 }
 
+func TestDiarizerLeavesFramesBeyondTheAudioSentOutOfTheStretch(t *testing.T) {
+	link := &diarizer{sent: 12 * frameSamples, labelled: 10, open: &stretch{from: 10 * frameSamples}}
+	rows := make([][]int, 10)
+	for index := range rows {
+		rows[index] = []int{100}
+	}
+	link.label(rows)
+	if frames := len(link.open.frames); frames != 2 {
+		t.Fatalf("the stretch under way holds %d frames for the 2 it was sent", frames)
+	}
+}
+
 func TestDiarizerKeepsAliveWithTheAudioHeardLast(t *testing.T) {
 	link := &diarizer{step: listenerStep}
 	if link.remember(nil); len(link.recent) != 0 {
@@ -746,6 +766,27 @@ func TestDiarizerLeavesAConnectionThatAnnouncesAStepOutOfRange(t *testing.T) {
 			t.Fatalf("on the connection after one with a step of %v s: %+v", step, voices)
 		}
 		diarizer.Close()
+	}
+}
+
+func TestDiarizerLeavesAConnectionThatTellsTooManySpeakersApart(t *testing.T) {
+	// A speaker that a frame cannot name, in a row as wide as it takes.
+	const far = 130
+	service := &listener{firstVoices: far}
+	seen := newStates()
+	diarizer := listening(t, service).Diarize(context.Background(), voice.DefaultDiarizer, seen.report)
+	defer diarizer.Close()
+
+	seen.await(t, StateReady)
+	diarizer.Append(append(voiced(far, 60), quiet...))
+	if lost := heard(t, diarizer.Commit()); lost.Err == nil {
+		t.Fatalf("a stretch that came with rows of %d speakers returned %+v", far, lost)
+	}
+	seen.await(t, StateError)
+	seen.await(t, StateReady)
+	diarizer.Append(append(voiced(2, 60), quiet...))
+	if voices := heard(t, diarizer.Commit()); !spoke(voices, 0, 60) {
+		t.Fatalf("on the connection after one with rows of %d speakers: %+v", far, voices)
 	}
 }
 
