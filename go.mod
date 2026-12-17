@@ -7,7 +7,7 @@ require (
 	github.com/elastic/go-seccomp-bpf v1.6.0
 	github.com/flynn/noise v1.1.0
 	github.com/landlock-lsm/go-landlock v0.11.2
-	github.com/tinfoilsh/tinfoil-go v0.17.1
+	github.com/tinfoilsh/tinfoil-go v0.18.3
 	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 )
@@ -71,7 +71,7 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
-	github.com/tinfoilsh/encrypted-http-body-protocol v0.6.0 // indirect
+	github.com/tinfoilsh/encrypted-http-body-protocol v0.8.0 // indirect
 	github.com/tinfoilsh/go-sev-guest v0.0.0-20261118213236-e9f4702918d3 // indirect
 	github.com/transparency-dev/formats v0.1.1 // indirect
 	github.com/transparency-dev/merkle v0.0.2 // indirect

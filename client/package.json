@@ -22,7 +22,7 @@
     "@tinfoilsh/noise": "https://github.com/tinfoilsh/noise/releases/download/v0.1.0-rc.1/tinfoilsh-noise-0.1.0-rc.1.tgz"
   },
   "devDependencies": {
-    "tinfoil": "2.0.0-rc.7",
+    "tinfoil": "2.1.0",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2"
