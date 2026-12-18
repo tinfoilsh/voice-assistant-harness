@@ -12,7 +12,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/write-worklets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "vite demo",

@@ -54,11 +54,12 @@ export class Capture {
   /**
    * With `played`, the capture takes the echo of what the page plays out of
    * the microphone itself, and opens the microphone without the browser's
-   * echo cancellation.
+   * echo cancellation. `worklet` is where the page serves the capture
+   * worklet, when it does.
    */
-  static async create(handlers: CaptureHandlers, played?: Played): Promise<Capture> {
+  static async create(handlers: CaptureHandlers, played?: Played, worklet?: string | URL): Promise<Capture> {
     const context = played?.context ?? new AudioContext({ latencyHint: "interactive" });
-    await addWorklet(context, CAPTURE_WORKLET);
+    await addWorklet(context, CAPTURE_WORKLET, worklet);
     const input = new AudioWorkletNode(context, CAPTURE_PROCESSOR, {
       numberOfInputs: played ? 2 : 1,
       numberOfOutputs: 1,

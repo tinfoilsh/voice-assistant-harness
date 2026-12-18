@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EchoReadings } from "../src/echo.js";
-import { CAPTURE_PROCESSOR, CAPTURE_WORKLET, PLAYER_PROCESSOR, PLAYER_WORKLET } from "../src/worklets.js";
+import { CAPTURE_PROCESSOR, CAPTURE_WORKLET, PLAYER_PROCESSOR, PLAYER_WORKLET, addWorklet } from "../src/worklets.js";
 import { NEAR_WALL, RATE, decibels, echo, power, voice } from "./signals.js";
 
 /** A render quantum of the Web Audio API, in frames. */
@@ -176,5 +176,16 @@ describe("capture", () => {
     expect(out.length).toBeGreaterThan(2.9 * RATE);
     // Already silent in the first second after capture was turned on.
     expect(decibels(power(out, 0, 1) / power(heard, 3, 4))).toBeLessThan(-40);
+  });
+});
+
+describe("addWorklet", () => {
+  it("loads a worklet from the page's own file when the page names one, and from a Blob URL otherwise", async () => {
+    const added: string[] = [];
+    const context = { audioWorklet: { addModule: async (url: string | URL) => void added.push(String(url)) } } as unknown as BaseAudioContext;
+    await addWorklet(context, PLAYER_WORKLET, "/voice/player-worklet.js");
+    await addWorklet(context, PLAYER_WORKLET);
+    expect(added[0]).toBe("/voice/player-worklet.js");
+    expect(added[1]).toMatch(/^blob:/);
   });
 });

@@ -37,6 +37,13 @@ export interface AssistantOptions extends Pick<ConnectionOptions, "url" | "serve
    * cancels the echo in the page.
    */
   echoCancellation?: "browser" | "own";
+  /**
+   * Where the page serves the client's two worklets, the files
+   * `capture-worklet.js` and `player-worklet.js` of this package's `dist`.
+   * For a page whose content security policy keeps scripts to its own
+   * origin: without it the worklets are loaded from Blob URLs.
+   */
+  worklets?: { capture: string | URL; player: string | URL };
   /** Every event of the session, as the harness sent it. */
   onEvent?: (event: ServerEvent) => void;
   onActivity?: (activity: Activity) => void;
@@ -157,6 +164,7 @@ export class VoiceAssistant {
       this.options.prebufferMs,
       this.options.echoCancellation !== "own",
       this.options.loudness,
+      this.options.worklets?.player,
     );
     // Not awaited: the browser leaves the request pending until the page was clicked.
     void this.player.context.resume().catch(() => {});
@@ -265,6 +273,7 @@ export class VoiceAssistant {
         onEcho: this.options.onEcho,
       },
       played,
+      this.options.worklets?.capture,
     );
     await this.capture.context.resume();
     return this.capture;
