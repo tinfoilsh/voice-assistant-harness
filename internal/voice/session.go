@@ -177,6 +177,8 @@ func (s *Session) Start(initial []byte) error {
 	s.show(settings)
 	s.listen(settings.Audio.Input.TurnDetection)
 	s.emit(ServerEvent{Type: ServerSessionCreated, ProtocolRevision: ProtocolRevision, Session: &settings})
+	// A session that says nothing for a while is a session still.
+	s.tasks.Go(func() { s.up.Keep(s.ctx) })
 	// The services are started once the session is announced: each reports
 	// its state to the client, which expects session.created first.
 	if told := settings.Audio.Input.Diarization; told != nil {

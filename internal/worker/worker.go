@@ -110,17 +110,14 @@ type clientEvent struct {
 }
 
 // Run confines the process, verifies the inference router and serves the
-// caller the front sends over the inherited link. responder is the address
-// of the enclave's own service for replies, empty when the router's language
-// model writes them.
-func Run(ctx context.Context, router, responder string, public []byte) error {
-	var beside []uint16
-	if port, err := ResponderPort(responder); err != nil {
+// caller the front sends over the inherited link. beside names the services
+// of the enclave that the worker uses.
+func Run(ctx context.Context, router string, beside Beside, public []byte) error {
+	ports, err := beside.Ports()
+	if err != nil {
 		return err
-	} else if port != 0 {
-		beside = append(beside, port)
 	}
-	if err := confine.Worker(beside...); err != nil {
+	if err := confine.Worker(ports...); err != nil {
 		return fmt.Errorf("confine the worker: %w", err)
 	}
 	front, err := link.Open(os.NewFile(linkDescriptor, "link"))
@@ -133,8 +130,11 @@ func Run(ctx context.Context, router, responder string, public []byte) error {
 	if err != nil {
 		return fmt.Errorf("verify the inference router: %w", err)
 	}
-	if responder != "" {
-		service = service.WithResponder(responder)
+	if beside.Responder != "" {
+		service = service.WithResponder(beside.Responder)
+	}
+	if beside.Credentials != "" {
+		service = service.WithAccess(beside.Credentials)
 	}
 	if err := front.Send(link.Ready, nil); err != nil {
 		return err
