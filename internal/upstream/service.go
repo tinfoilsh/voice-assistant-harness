@@ -1,6 +1,6 @@
 // Package upstream reaches the model services a conversation uses: the
 // realtime recognizer, the language model, the voice and the diarizer. Every
-// request goes to the attested inference router with the caller's own
+// request goes to an attested inference router with the caller's own
 // credential.
 package upstream
 
@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,8 +23,8 @@ import (
 )
 
 const (
-	// routerRepo is the source repository the inference router is verified
-	// against.
+	// routerRepo is the source repository a router that is named by its host
+	// is verified against.
 	routerRepo = "tinfoilsh/confidential-model-router"
 	// errorDetailBytes bounds how much of a service's refusal is passed on.
 	errorDetailBytes = 300
@@ -54,9 +55,19 @@ type Service struct {
 	beside    *http.Client
 }
 
-// Attest verifies the router enclave at host and returns a service whose
-// connections are pinned to the key it attested.
+// Attest verifies an inference router and returns a service whose
+// connections are pinned to the key it attested. Without a host, the router
+// is one of those Tinfoil runs: the first that Tinfoil's router endpoint
+// names and that verifies. A host names the one router the service uses.
 func Attest(ctx context.Context, host string) (*Service, error) {
+	if host == "" {
+		verified, err := tinfoil.NewRouterHTTPClient(ctx, &tinfoil.RouterOptions{Transport: tinfoil.TLS{}})
+		if err != nil {
+			return nil, err
+		}
+		slog.Info("router verified", "host", verified.Enclave())
+		return &Service{base: "https://" + verified.Enclave(), client: unredirected(verified.Client)}, nil
+	}
 	verified, err := tinfoil.NewEnclaveHTTPClient(ctx, host, tinfoil.RepoPin{Repo: routerRepo}, &tinfoil.EnclaveOptions{Transport: tinfoil.TLS{}})
 	if err != nil {
 		return nil, err

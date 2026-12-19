@@ -33,7 +33,6 @@ import (
 
 const (
 	defaultAddr     = ":8443"
-	defaultRouter   = "inference.tinfoil.sh"
 	defaultKey      = "/run/tinfoil/keys/voice-session/private_key.pem"
 	defaultSessions = 384
 	defaultSpare    = 2
@@ -74,7 +73,7 @@ func main() {
 	sessions, _ := strconv.Atoi(os.Getenv("VOICE_MAX_SESSIONS"))
 	spares, _ := strconv.Atoi(os.Getenv("VOICE_SPARE_WORKERS"))
 	addr := flag.String("addr", cmp.Or(os.Getenv("VOICE_ADDR"), defaultAddr), "listen address; the enclave's shim terminates TLS in front of it")
-	router := flag.String("router", cmp.Or(os.Getenv("TINFOIL_ROUTER_ENCLAVE"), defaultRouter), "host of the inference router enclave")
+	router := flag.String("router", os.Getenv("TINFOIL_ROUTER_ENCLAVE"), "host of the one inference router enclave to use, in place of the routers Tinfoil names")
 	keyFile := flag.String("key", cmp.Or(os.Getenv("VOICE_KEY_FILE"), defaultKey), "X25519 private key of the callers' channels, endorsed by the enclave's attestation")
 	limit := flag.Int("max-sessions", cmp.Or(sessions, defaultSessions), "sessions served at once, each in a process of its own")
 	spare := flag.Int("spare-workers", cmp.Or(spares, defaultSpare), "workers kept ready for the next callers")
