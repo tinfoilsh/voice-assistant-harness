@@ -37,6 +37,7 @@ export class Capture {
   private readonly handlers: CaptureHandlers;
   private readonly played: Played | undefined;
   private heard: AnalyserNode | undefined;
+  private closed = false;
 
   private constructor(context: AudioContext, input: AudioWorkletNode, handlers: CaptureHandlers, played: Played | undefined) {
     this.context = context;
@@ -102,6 +103,11 @@ export class Capture {
       video: false,
       audio: { ...(this.played ? UNPROCESSED : PROCESSED), channelCount: 1, ...constraints },
     });
+    // Closed while the browser was asked for the microphone: nobody would stop it.
+    if (this.closed) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
     this.stream = stream;
     this.source = this.context.createMediaStreamSource(stream);
     this.source.connect(this.input);
@@ -120,6 +126,7 @@ export class Capture {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.stopMicrophone();
     this.enable(false);
     if (!this.played) return this.context.close();

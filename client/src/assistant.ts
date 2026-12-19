@@ -83,6 +83,9 @@ interface Reply {
   reported: Map<string, number>;
 }
 
+/** What asking a session that ended for its microphone is refused with. */
+const SESSION_OVER = "the session is over";
+
 /**
  * A spoken conversation with the harness from a web page. The page sends what
  * its microphone captures and plays what comes back; the harness finds the
@@ -105,6 +108,8 @@ export class VoiceAssistant {
   private activity: Activity = "idle";
   private listening = false;
   private hearing = false;
+  /** The session ended and its audio was let go of: none is prepared again. */
+  private over = false;
   /** The rate the last reply was spoken at, in characters per millisecond. */
   private charsPerMs: number | undefined;
 
@@ -166,6 +171,7 @@ export class VoiceAssistant {
       this.options.loudness,
       this.options.worklets?.player,
     );
+    if (this.over) return this.release();
     // Not awaited: the browser leaves the request pending until the page was clicked.
     void this.player.context.resume().catch(() => {});
   }
@@ -191,6 +197,7 @@ export class VoiceAssistant {
   async startMicrophone(constraints?: MediaTrackConstraints): Promise<void> {
     const capture = await this.prepareCapture();
     await capture.startMicrophone(constraints);
+    if (this.over) throw new Error(SESSION_OVER);
     this.listen(true);
   }
 
@@ -248,6 +255,7 @@ export class VoiceAssistant {
   }
 
   private async release(): Promise<void> {
+    this.over = true;
     this.listening = false;
     const { capture, player } = this;
     this.capture = this.player = undefined;
@@ -275,6 +283,10 @@ export class VoiceAssistant {
       played,
       this.options.worklets?.capture,
     );
+    if (this.over) {
+      await this.release();
+      throw new Error(SESSION_OVER);
+    }
     await this.capture.context.resume();
     return this.capture;
   }
